@@ -1,0 +1,3003 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+  <title>Hopkins Intramural Basketball</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    * { font-family: 'Plus Jakarta Sans', sans-serif; }
+    body { background: #f8fafc; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/babel">
+  const { useState, useEffect, useReducer, createContext, useContext, useMemo } = React;
+
+  // ===== CONSTANTS =====
+  const ROLES = {
+    LEAGUE_MANAGER: 'league_manager',
+    COACH: 'coach',
+    PLAYER: 'player',
+    REFEREE: 'referee',
+    SCORER: 'scorer',
+  };
+
+  const GAME_STATUS = {
+    SCHEDULED: 'scheduled',
+    IN_PROGRESS: 'in_progress',
+    COMPLETED: 'completed',
+    CANCELLED: 'cancelled',
+  };
+  const SESSION_USER_KEY = 'hib_session_userId_v1';
+
+  const RSVP_STATUS = { PENDING: 'pending', CONFIRMED: 'confirmed', DECLINED: 'declined' };
+  const DRAFT_STATUS = { NOT_STARTED: 'not_started', IN_PROGRESS: 'in_progress', COMPLETED: 'completed' };
+  const POSITIONS = ['GUARD', 'FORWARD', 'CENTER'];
+  const TIME_SLOTS = ['3-5PM', '5-7PM', '7-9PM'];
+  const COURTS = [1, 2];
+  const STORAGE_KEY = 'hopkins_basketball_v3';
+
+  const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+  const ACTIVE_MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+
+  // ===== HELPERS =====
+  const genId = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const todayISO = () => new Date().toISOString().split('T')[0];
+
+  const emptyUserStats = () => ({
+  points: 0,
+  gamesPlayed: 0,
+  fgm: 0, fga: 0,
+  tpm: 0, tpa: 0,
+  ftm: 0, fta: 0,
+  reb: 0, ast: 0, stl: 0, blk: 0,
+  tov: 0, pf: 0,
+  plusMinus: 0,
+  minutes: 0, // cumulative minutes
+});
+
+const createUser = d => ({
+  id: genId(),
+  email: d.email,
+  password: d.password,
+  name: d.name,
+  role: d.role || ROLES.PLAYER,
+  teamId: null,
+  position: d.position || null,
+  stats: emptyUserStats(),
+  notifGames: true,
+  notifPractice: true,
+});
+
+
+  const createTeam = d => ({
+    id: genId(),
+    name: d.name.toUpperCase(),
+    coachId: null,
+    wins: 0,
+    losses: 0,
+    pointsFor: 0,
+    pointsAgainst: 0,
+    weeklyPractice: d.weeklyPractice || '',
+  });
+
+  const createGame = d => ({
+    id: genId(),
+    team1Id: d.team1Id,
+    team2Id: d.team2Id,
+    date: d.date,
+    time: d.time,
+    courtId: d.courtId,
+    status: GAME_STATUS.SCHEDULED,
+    refereeId: null,
+    scorerId: null,
+    team1Score: 0,
+    team2Score: 0
+  });
+
+  const createPractice = d => ({
+    id: genId(),
+    teamId: d.teamId,
+    date: d.date,
+    time: d.time,
+    courtId: d.courtId,
+    status: 'scheduled'
+  });
+
+  const emptyGameLine = () => ({
+  points: 0,
+  fgm: 0, fga: 0,
+  tpm: 0, tpa: 0,
+  ftm: 0, fta: 0,
+  reb: 0, ast: 0, stl: 0, blk: 0,
+  tov: 0, pf: 0,
+  plusMinus: 0,
+  secondsPlayed: 0,
+  isOnCourt: false,
+  lastInAt: null, // ms timestamp when subbed in
+});
+
+const createStat = d => ({
+  id: genId(),
+  gameId: d.gameId,
+  playerId: d.playerId,
+  teamId: d.teamId,
+  ...emptyGameLine(),
+});
+
+
+  const createRSVP = d => ({
+    id: genId(),
+    eventType: d.eventType, // 'game' | 'practice'
+    eventId: d.eventId,
+    userId: d.userId,
+    status: d.status || RSVP_STATUS.PENDING
+  });
+
+  const createPick = d => ({
+    id: genId(),
+    round: d.round,
+    pickNumber: d.pickNumber,
+    teamId: d.teamId,
+    playerId: d.playerId
+  });
+
+  const createBracket = d => ({
+    id: genId(),
+    round: d.round,
+    matchNumber: d.matchNumber,
+    team1Id: d.team1Id || null,
+    team2Id: d.team2Id || null,
+    winnerId: null
+  });
+
+  const initDB = () => ({
+  users: [],
+  teams: [],
+  games: [],
+  practices: [],
+  gameStats: [],
+  lineups: [], // [{ id, gameId, teamId, onCourt: [playerId...], updatedAt }]
+  rsvps: [],
+  draft: { status: DRAFT_STATUS.NOT_STARTED, availablePlayers: [], picks: [], currentPickIndex: 0, order: [] },
+  tournament: { year: null, status: 'not_started', brackets: [] },
+  settings: { seasonYear: 2025 }
+});
+
+const normalizeDb = (raw) => {
+  const base = initDB();
+  const db = raw || {};
+
+  const users = Array.isArray(db.users) ? db.users.map(u => ({
+    ...u,
+    stats: { ...emptyUserStats(), ...(u.stats || {}) },
+    notifGames: (u.notifGames ?? true),
+    notifPractice: (u.notifPractice ?? true),
+  })) : [];
+
+  const gameStats = Array.isArray(db.gameStats) ? db.gameStats.map(gs => ({
+    ...createStat({ gameId: gs.gameId, playerId: gs.playerId, teamId: gs.teamId }),
+    ...gs,
+    // ensure fields exist if old save
+    ...emptyGameLine(),
+    ...gs,
+  })) : [];
+
+  return {
+    ...base,
+    ...db,
+    users,
+    teams: Array.isArray(db.teams) ? db.teams : [],
+    games: Array.isArray(db.games) ? db.games : [],
+    practices: Array.isArray(db.practices) ? db.practices : [],
+    gameStats,
+    lineups: Array.isArray(db.lineups) ? db.lineups.map(l => ({
+      id: l.id || genId(),
+      gameId: l.gameId,
+      teamId: l.teamId,
+      onCourt: Array.isArray(l.onCourt) ? l.onCourt : [],
+      updatedAt: l.updatedAt || Date.now(),
+    })) : [],
+    rsvps: Array.isArray(db.rsvps) ? db.rsvps : [],
+    draft: { ...base.draft, ...(db.draft || {}) },
+    tournament: { ...base.tournament, ...(db.tournament || {}) },
+    settings: { ...base.settings, ...(db.settings || {}) },
+  };
+};
+
+
+  // ===== CONTEXT =====
+  const AppContext = createContext(null);
+
+  function AppProvider({ children }) {
+    const [state, dispatch] = useReducer((state, action) => {
+      const { type, payload: p } = action;
+
+      switch (type) {
+        case 'LOAD_DB': {
+  const newDb = normalizeDb(p);
+  const sid = sessionStorage.getItem(SESSION_USER_KEY);
+  const currentId = state.user?.id || sid;
+  const nextUser = currentId ? newDb.users.find(u => u.id === currentId) : null;
+  return { ...state, db: newDb, user: nextUser || null, auth: !!nextUser };
+}
+
+case 'EDIT_GAME':
+  return {
+    ...state,
+    db: {
+      ...state.db,
+      games: state.db.games.map(g =>
+        g.id === p.gameId
+          ? { ...g, team1Id: p.team1Id, team2Id: p.team2Id, date: p.date, time: p.time, courtId: p.courtId }
+          : g
+      )
+    }
+  };
+
+
+        case 'LOGIN': {
+          const u = state.db.users.find(u => u.email === p.email && u.password === p.password);
+          return u ? { ...state, user: u, auth: true } : state;
+        }
+        case 'LOGOUT':
+          return { ...state, user: null, auth: false };
+
+        case 'REGISTER': {
+          const u = createUser(p);
+          try { sessionStorage.setItem(SESSION_USER_KEY, u.id); } catch {}
+          return { ...state, db: { ...state.db, users: [...state.db.users, u] }, user: u, auth: true };
+        }
+
+        case 'ADD_TEAM':
+          return { ...state, db: { ...state.db, teams: [...state.db.teams, createTeam(p)] } };
+
+        case 'SET_WEEKLY_PRACTICE':
+          return { ...state, db: { ...state.db, teams: state.db.teams.map(t => t.id === p.teamId ? { ...t, weeklyPractice: p.weeklyPractice } : t) } };
+
+        // LM assigns coach -> sets team.coachId, sets coach.role COACH, sets coach.teamId
+        case 'ASSIGN_COACH':
+          return {
+            ...state,
+            db: {
+              ...state.db,
+              teams: state.db.teams.map(t => t.id === p.teamId ? { ...t, coachId: p.coachId } : t),
+              users: state.db.users.map(u => u.id === p.coachId ? { ...u, teamId: p.teamId, role: ROLES.COACH } : u),
+            }
+          };
+
+        case 'ADD_PLAYER':
+          return { ...state, db: { ...state.db, users: state.db.users.map(u => u.id === p.playerId ? { ...u, teamId: p.teamId, position: p.position || u.position } : u) } };
+
+        case 'ADD_GAME':
+          return { ...state, db: { ...state.db, games: [...state.db.games, createGame(p)] } };
+
+        case 'CANCEL_GAME':
+          return { ...state, db: { ...state.db, games: state.db.games.map(g => g.id === p ? { ...g, status: GAME_STATUS.CANCELLED } : g) } };
+
+        case 'RESCHEDULE_GAME':
+          return { ...state, db: { ...state.db, games: state.db.games.map(g => g.id === p.gameId ? { ...g, date: p.date, time: p.time, courtId: p.courtId } : g) } };
+
+          case 'START_GAME': {
+  const now = Date.now();
+  const gameId = p;
+  const g = state.db.games.find(x => x.id === gameId);
+  if (!g) return state;
+
+  const roster = (teamId) =>
+    state.db.users
+      .filter(u => u.role === ROLES.PLAYER && u.teamId === teamId)
+      .slice()
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+  const startersFor = (teamId) => roster(teamId).slice(0, 5).map(u => u.id);
+
+  const starters1 = startersFor(g.team1Id);
+  const starters2 = startersFor(g.team2Id);
+
+  // upsert lineup records (one per game+team)
+  const upsertLineup = (lineups, teamId, onCourt) => {
+    const idx = lineups.findIndex(l => l.gameId === gameId && l.teamId === teamId);
+    const rec = idx >= 0
+      ? { ...lineups[idx], onCourt: onCourt.slice(0, 5), updatedAt: now }
+      : { id: genId(), gameId, teamId, onCourt: onCourt.slice(0, 5), updatedAt: now };
+    if (idx >= 0) {
+      const next = [...lineups];
+      next[idx] = rec;
+      return next;
+    }
+    return [...lineups, rec];
+  };
+
+  let lineups = state.db.lineups || [];
+  lineups = upsertLineup(lineups, g.team1Id, starters1);
+  lineups = upsertLineup(lineups, g.team2Id, starters2);
+
+  // ensure gameStats exist for starters and mark them IN with lastInAt
+  let gameStats = [...(state.db.gameStats || [])];
+
+  const ensureStat = (playerId, teamId) => {
+    const idx = gameStats.findIndex(s => s.gameId === gameId && s.playerId === playerId);
+    if (idx >= 0) return idx;
+    gameStats.push(createStat({ gameId, playerId, teamId }));
+    return gameStats.length - 1;
+  };
+
+  const setIn = (playerId, teamId) => {
+    const idx = ensureStat(playerId, teamId);
+    const s0 = gameStats[idx];
+    // if already in, don't reset lastInAt
+    if (s0.isOnCourt) return;
+    gameStats[idx] = { ...s0, isOnCourt: true, lastInAt: now };
+  };
+
+  starters1.forEach(pid => setIn(pid, g.team1Id));
+  starters2.forEach(pid => setIn(pid, g.team2Id));
+
+  return {
+    ...state,
+    db: {
+      ...state.db,
+      games: state.db.games.map(x => x.id === gameId ? { ...x, status: GAME_STATUS.IN_PROGRESS, startedAt: now } : x),
+      lineups,
+      gameStats
+    }
+  };
+}
+
+case 'END_GAME': {
+  const now = Date.now();
+  const gameId = p;
+  const g = state.db.games.find(x => x.id === gameId);
+  if (!g) return state;
+
+  const wTeam1 = g.team1Score > g.team2Score;
+
+  // finalize minutes for anyone still IN
+  let gameStats = (state.db.gameStats || []).map(s => {
+    if (s.gameId !== gameId) return s;
+    if (s.isOnCourt && s.lastInAt) {
+      const addSec = Math.max(0, Math.floor((now - s.lastInAt) / 1000));
+      return {
+        ...s,
+        secondsPlayed: (s.secondsPlayed || 0) + addSec,
+        isOnCourt: false,
+        lastInAt: null
+      };
+    }
+    return { ...s, isOnCourt: false, lastInAt: null };
+  });
+
+  const involved = gameStats.filter(s => s.gameId === gameId);
+  const involvedIds = new Set(involved.map(s => s.playerId));
+
+  const minutesByPlayer = new Map(
+    involved.map(s => [s.playerId, Math.round(((s.secondsPlayed || 0) / 60) * 10) / 10])
+  );
+
+  const users = state.db.users.map(u => {
+    if (!involvedIds.has(u.id)) return u;
+    const mins = minutesByPlayer.get(u.id) || 0;
+    return {
+      ...u,
+      stats: {
+        ...emptyUserStats(),
+        ...(u.stats || {}),
+        gamesPlayed: ((u.stats?.gamesPlayed || 0) + 1),
+        minutes: ((u.stats?.minutes || 0) + mins),
+      }
+    };
+  });
+
+  return {
+    ...state,
+    db: {
+      ...state.db,
+      games: state.db.games.map(x => x.id === gameId ? { ...x, status: GAME_STATUS.COMPLETED, endedAt: now } : x),
+      gameStats,
+      teams: state.db.teams.map(t => {
+        if (t.id === g.team1Id) {
+          return {
+            ...t,
+            wins: wTeam1 ? t.wins + 1 : t.wins,
+            losses: wTeam1 ? t.losses : t.losses + 1,
+            pointsFor: t.pointsFor + g.team1Score,
+            pointsAgainst: t.pointsAgainst + g.team2Score
+          };
+        }
+        if (t.id === g.team2Id) {
+          return {
+            ...t,
+            wins: wTeam1 ? t.wins : t.wins + 1,
+            losses: wTeam1 ? t.losses + 1 : t.losses,
+            pointsFor: t.pointsFor + g.team2Score,
+            pointsAgainst: t.pointsAgainst + g.team1Score
+          };
+        }
+        return t;
+      }),
+      users,
+      // (optional) keep lineups as-is; they’re useful for history
+    }
+  };
+}
+
+        // LM assigns officials
+        // LM assigns officials
+case 'ASSIGN_REF':
+  return { ...state, db: { ...state.db, games: state.db.games.map(g => g.id === p.gameId ? { ...g, refereeId: p.userId } : g) } };
+
+case 'ASSIGN_SCORER':
+  return { ...state, db: { ...state.db, games: state.db.games.map(g => g.id === p.gameId ? { ...g, scorerId: p.userId } : g) } };
+
+// Subs (swap OUT -> IN) and track minutes
+case 'SUB_PLAYER': {
+  const { gameId, teamId, outPlayerId, inPlayerId } = p;
+  const now = Date.now();
+  const g = state.db.games.find(x => x.id === gameId);
+  if (!g || g.status !== GAME_STATUS.IN_PROGRESS) return state;
+
+  let lineups = [...(state.db.lineups || [])];
+  const lidx = lineups.findIndex(l => l.gameId === gameId && l.teamId === teamId);
+  if (lidx < 0) return state;
+
+  const on = lineups[lidx].onCourt || [];
+  if (!on.includes(outPlayerId)) return state;
+  if (on.includes(inPlayerId)) return state;
+
+  const nextOn = on.map(id => (id === outPlayerId ? inPlayerId : id)).filter((v, i, a) => a.indexOf(v) === i).slice(0, 5);
+  lineups[lidx] = { ...lineups[lidx], onCourt: nextOn, updatedAt: now };
+
+  let gameStats = [...(state.db.gameStats || [])];
+
+  const ensureStatIdx = (playerId, tId) => {
+    let idx = gameStats.findIndex(s => s.gameId === gameId && s.playerId === playerId);
+    if (idx >= 0) return idx;
+    gameStats.push(createStat({ gameId, playerId, teamId: tId }));
+    return gameStats.length - 1;
+  };
+
+  // OUT: finalize stint
+  {
+    const idx = ensureStatIdx(outPlayerId, teamId);
+    const s0 = gameStats[idx];
+    if (s0.isOnCourt && s0.lastInAt) {
+      const addSec = Math.max(0, Math.floor((now - s0.lastInAt) / 1000));
+      gameStats[idx] = {
+        ...s0,
+        secondsPlayed: (s0.secondsPlayed || 0) + addSec,
+        isOnCourt: false,
+        lastInAt: null
+      };
+    } else {
+      gameStats[idx] = { ...s0, isOnCourt: false, lastInAt: null };
+    }
+  }
+
+  // IN: start stint
+  {
+    const idx = ensureStatIdx(inPlayerId, teamId);
+    const s0 = gameStats[idx];
+    if (!s0.isOnCourt) {
+      gameStats[idx] = { ...s0, isOnCourt: true, lastInAt: now };
+    }
+  }
+
+  return { ...state, db: { ...state.db, lineups, gameStats } };
+}
+
+// Full stat recorder (shots + misc + plus/minus)
+case 'RECORD_STAT': {
+  const { gameId, playerId, teamId, kind, made = true } = p;
+  const g = state.db.games.find(x => x.id === gameId);
+  if (!g || g.status !== GAME_STATUS.IN_PROGRESS) return state;
+
+  const oppTeamId = (g.team1Id === teamId) ? g.team2Id : g.team1Id;
+
+  let delta = {
+    points: 0,
+    fgm: 0, fga: 0,
+    tpm: 0, tpa: 0,
+    ftm: 0, fta: 0,
+    reb: 0, ast: 0, stl: 0, blk: 0,
+    tov: 0, pf: 0,
+  };
+
+  if (kind === '2') {
+    delta.fga = 1;
+    if (made) { delta.fgm = 1; delta.points = 2; }
+  } else if (kind === '3') {
+    delta.fga = 1; delta.tpa = 1;
+    if (made) { delta.fgm = 1; delta.tpm = 1; delta.points = 3; }
+  } else if (kind === 'FT') {
+    delta.fta = 1;
+    if (made) { delta.ftm = 1; delta.points = 1; }
+  } else if (kind === 'REB') delta.reb = 1;
+  else if (kind === 'AST') delta.ast = 1;
+  else if (kind === 'STL') delta.stl = 1;
+  else if (kind === 'BLK') delta.blk = 1;
+  else if (kind === 'TO') delta.tov = 1;
+  else if (kind === 'PF') delta.pf = 1;
+
+  const addFields = (s0, d) => ({
+    ...s0,
+    points: (s0.points || 0) + (d.points || 0),
+    fgm: (s0.fgm || 0) + (d.fgm || 0),
+    fga: (s0.fga || 0) + (d.fga || 0),
+    tpm: (s0.tpm || 0) + (d.tpm || 0),
+    tpa: (s0.tpa || 0) + (d.tpa || 0),
+    ftm: (s0.ftm || 0) + (d.ftm || 0),
+    fta: (s0.fta || 0) + (d.fta || 0),
+    reb: (s0.reb || 0) + (d.reb || 0),
+    ast: (s0.ast || 0) + (d.ast || 0),
+    stl: (s0.stl || 0) + (d.stl || 0),
+    blk: (s0.blk || 0) + (d.blk || 0),
+    tov: (s0.tov || 0) + (d.tov || 0),
+    pf: (s0.pf || 0) + (d.pf || 0),
+  });
+
+  let gameStats = [...(state.db.gameStats || [])];
+
+  const ensureStat = (pid, tid) => {
+    const idx = gameStats.findIndex(s => s.gameId === gameId && s.playerId === pid);
+    if (idx >= 0) return idx;
+    gameStats.push(createStat({ gameId, playerId: pid, teamId: tid }));
+    return gameStats.length - 1;
+  };
+
+  const bumpGameStat = (pid, tid, d, plusMinusDelta = 0) => {
+    const idx = ensureStat(pid, tid);
+    const s0 = gameStats[idx];
+    gameStats[idx] = {
+      ...addFields(s0, d),
+      plusMinus: (s0.plusMinus || 0) + plusMinusDelta
+    };
+  };
+
+  let users = [...state.db.users];
+  const bumpUser = (pid, d, plusMinusDelta = 0) => {
+    users = users.map(u => {
+      if (u.id !== pid) return u;
+      const st = { ...emptyUserStats(), ...(u.stats || {}) };
+      const next = addFields(st, d);
+      next.plusMinus = (st.plusMinus || 0) + plusMinusDelta;
+      return { ...u, stats: next };
+    });
+  };
+
+  // bump scorer/player stats
+  bumpGameStat(playerId, teamId, delta, 0);
+  bumpUser(playerId, delta, 0);
+
+  // update team score if points were scored
+  let games = state.db.games;
+  if (delta.points) {
+    const isT1 = g.team1Id === teamId;
+    games = state.db.games.map(x => x.id === gameId
+      ? {
+          ...x,
+          team1Score: isT1 ? (x.team1Score + delta.points) : x.team1Score,
+          team2Score: !isT1 ? (x.team2Score + delta.points) : x.team2Score
+        }
+      : x
+    );
+
+    // plus/minus for everyone on the floor
+    const getOnCourt = (tid) => {
+      const l = (state.db.lineups || []).find(l => l.gameId === gameId && l.teamId === tid);
+      return (l?.onCourt || []);
+    };
+
+    const onFor = getOnCourt(teamId);
+    const onOpp = getOnCourt(oppTeamId);
+
+    onFor.forEach(pid => {
+      bumpGameStat(pid, teamId, { points: 0 }, +delta.points);
+      bumpUser(pid, { points: 0 }, +delta.points);
+    });
+
+    onOpp.forEach(pid => {
+      bumpGameStat(pid, oppTeamId, { points: 0 }, -delta.points);
+      bumpUser(pid, { points: 0 }, -delta.points);
+    });
+  }
+
+  return {
+    ...state,
+    db: {
+      ...state.db,
+      games,
+      gameStats,
+      users
+    }
+  };
+}
+
+// Legacy points recorder (kept so nothing crashes if called somewhere)
+case 'RECORD_PTS': {
+  const { gameId, playerId, teamId, points } = p;
+  // treat as generic 2pt made if 2, 3pt made if 3, FT made if 1; otherwise just add points
+  if (points === 2) return { ...state, ...( (() => ({ db: state.db }))() ), ...(() => ({ }))() , ...(() => ({}))(), ...(() => ({ }))(), ...(() => ({}))(), ...(() => ({}))(), ...(() => ({}))(), ...(() => ({}))(), ...(() => ({}))(), ...(() => ({}))() };
+}
+
+
+        case 'ADD_PRAC':
+          return { ...state, db: { ...state.db, practices: [...state.db.practices, createPractice(p)] } };
+
+        case 'CANCEL_PRAC':
+          return { ...state, db: { ...state.db, practices: state.db.practices.map(x => x.id === p ? { ...x, status: 'cancelled' } : x) } };
+
+        case 'SET_RSVP': {
+          const ex = state.db.rsvps.find(r => r.eventType === p.eventType && r.eventId === p.eventId && r.userId === p.userId);
+          return ex
+            ? { ...state, db: { ...state.db, rsvps: state.db.rsvps.map(r => r.id === ex.id ? { ...r, status: p.status } : r) } }
+            : { ...state, db: { ...state.db, rsvps: [...state.db.rsvps, createRSVP(p)] } };
+        }
+
+        case 'TOGGLE_NOTIF': {
+          return {
+            ...state,
+            db: {
+              ...state.db,
+              users: state.db.users.map(u => u.id === p.userId ? { ...u, [p.key]: p.value } : u)
+            },
+            user: state.user?.id === p.userId ? { ...state.user, [p.key]: p.value } : state.user
+          };
+        }
+
+        // LM controls draft order explicitly
+        case 'START_DRAFT':
+          return {
+            ...state,
+            db: {
+              ...state.db,
+              draft: {
+                ...state.db.draft,
+                status: DRAFT_STATUS.IN_PROGRESS,
+                availablePlayers: p.availablePlayers,
+                order: p.teamOrder,
+                picks: [],
+                currentPickIndex: 0
+              }
+            }
+          };
+
+        case 'DRAFT_PICK': {
+          const d = state.db.draft;
+          const pick = createPick({
+            round: Math.floor(d.currentPickIndex / d.order.length) + 1,
+            pickNumber: d.currentPickIndex + 1,
+            teamId: p.teamId,
+            playerId: p.playerId
+          });
+
+          return {
+            ...state,
+            db: {
+              ...state.db,
+              draft: {
+                ...d,
+                picks: [...d.picks, pick],
+                availablePlayers: d.availablePlayers.filter(id => id !== p.playerId),
+                currentPickIndex: d.currentPickIndex + 1
+              },
+              users: state.db.users.map(u =>
+  u.id === p.playerId
+    ? { ...u, teamId: p.teamId, position: (p.position || u.position) }
+    : u
+)            }
+          };
+        }
+
+        case 'END_DRAFT':
+          return { ...state, db: { ...state.db, draft: { ...state.db.draft, status: DRAFT_STATUS.COMPLETED } } };
+
+        case 'SETUP_TOURN': {
+          const bs = [];
+          for (let i = 0; i < 4; i++) bs.push(createBracket({ round: 1, matchNumber: i + 1, team1Id: p.teams[i * 2]?.id, team2Id: p.teams[i * 2 + 1]?.id }));
+          for (let i = 0; i < 2; i++) bs.push(createBracket({ round: 2, matchNumber: i + 1 }));
+          bs.push(createBracket({ round: 3, matchNumber: 1 }));
+          return { ...state, db: { ...state.db, tournament: { year: p.year, status: 'in_progress', brackets: bs } } };
+        }
+
+        case 'SET_WINNER': {
+          const t = state.db.tournament;
+          const m = t.brackets.find(b => b.id === p.matchId);
+          if (!m) return state;
+
+          let bs = t.brackets.map(b => b.id === p.matchId ? { ...b, winnerId: p.winnerId } : b);
+
+          if (m.round < 3) {
+            const nr = m.round + 1;
+            const nm = Math.ceil(m.matchNumber / 2);
+            const isFirst = m.matchNumber % 2 === 1;
+            bs = bs.map(b =>
+              b.round === nr && b.matchNumber === nm
+                ? (isFirst ? { ...b, team1Id: p.winnerId } : { ...b, team2Id: p.winnerId })
+                : b
+            );
+          }
+
+          return {
+            ...state,
+            db: { ...state.db, tournament: { ...t, brackets: bs, status: m.round === 3 ? 'completed' : t.status } }
+          };
+        }
+
+        case 'RESET':
+          localStorage.removeItem(STORAGE_KEY);
+          return { db: initDB(), user: null, auth: false };
+
+        case 'LOAD':
+          return p;
+
+        default:
+          return state;
+      }
+    }, { db: initDB(), user: null, auth: false }, init => {
+  try {
+    const s = localStorage.getItem(STORAGE_KEY);
+    const sid = sessionStorage.getItem(SESSION_USER_KEY);
+
+    if (s) {
+      const p = JSON.parse(s); // { db }
+      const db = normalizeDb(p?.db);
+      const user = sid ? db.users.find(u => u.id === sid) : null;
+      return { db, user: user || null, auth: !!user };
+    }
+  } catch (e) {}
+  return init;
+});
+
+
+    useEffect(() => {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ db: state.db }));
+    }, [state.db]);
+    useEffect(() => {
+  const onStorage = (e) => {
+    if (e.key !== STORAGE_KEY) return;
+    if (!e.newValue) return;
+    try {
+      const parsed = JSON.parse(e.newValue); // { db }
+      if (parsed?.db) dispatch({ type: 'LOAD_DB', payload: parsed.db });
+    } catch {}
+  };
+
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
+}, []);
+
+    const a = useMemo(() => ({
+        login: (e, p) => {
+  const u = state.db.users.find(u => u.email === e && u.password === p);
+  if (u) sessionStorage.setItem(SESSION_USER_KEY, u.id);
+  dispatch({ type: 'LOGIN', payload: { email: e, password: p } });
+  return u;
+},
+
+logout: () => {
+  sessionStorage.removeItem(SESSION_USER_KEY);
+  dispatch({ type: 'LOGOUT' });
+},
+
+      register: d => dispatch({ type: 'REGISTER', payload: d }),
+
+      addTeam: d => dispatch({ type: 'ADD_TEAM', payload: d }),
+      assignCoach: (teamId, coachId) => dispatch({ type: 'ASSIGN_COACH', payload: { teamId, coachId } }),
+      setWeeklyPractice: (teamId, weeklyPractice) => dispatch({ type: 'SET_WEEKLY_PRACTICE', payload: { teamId, weeklyPractice } }),
+      editGame: (gameId, team1Id, team2Id, date, time, courtId) =>
+  dispatch({ type: 'EDIT_GAME', payload: { gameId, team1Id, team2Id, date, time, courtId } }),
+
+      addPlayer: (playerId, teamId, position) => dispatch({ type: 'ADD_PLAYER', payload: { playerId, teamId, position } }),
+
+      addGame: d => dispatch({ type: 'ADD_GAME', payload: d }),
+      cancelGame: id => dispatch({ type: 'CANCEL_GAME', payload: id }),
+      rescheduleGame: (gameId, date, time, courtId) => dispatch({ type: 'RESCHEDULE_GAME', payload: { gameId, date, time, courtId } }),
+      startGame: id => dispatch({ type: 'START_GAME', payload: id }),
+      endGame: id => dispatch({ type: 'END_GAME', payload: id }),
+
+      assignRef: (gameId, userId) => dispatch({ type: 'ASSIGN_REF', payload: { gameId, userId } }),
+      assignScorer: (gameId, userId) => dispatch({ type: 'ASSIGN_SCORER', payload: { gameId, userId } }),
+      recordStat: (gameId, playerId, teamId, kind, made = true) =>
+  dispatch({ type: 'RECORD_STAT', payload: { gameId, playerId, teamId, kind, made } }),
+
+subPlayer: (gameId, teamId, outPlayerId, inPlayerId) =>
+  dispatch({ type: 'SUB_PLAYER', payload: { gameId, teamId, outPlayerId, inPlayerId } }),
+
+      addPractice: d => dispatch({ type: 'ADD_PRAC', payload: d }),
+      cancelPractice: id => dispatch({ type: 'CANCEL_PRAC', payload: id }),
+
+      setRSVP: (eventType, eventId, userId, status) => dispatch({ type: 'SET_RSVP', payload: { eventType, eventId, userId, status } }),
+
+      toggleNotif: (userId, key, value) => dispatch({ type: 'TOGGLE_NOTIF', payload: { userId, key, value } }),
+
+      startDraft: (teamOrder, availablePlayers) => dispatch({ type: 'START_DRAFT', payload: { teamOrder, availablePlayers } }),
+      draftPick: (teamId, playerId, position) => dispatch({ type: 'DRAFT_PICK', payload: { teamId, playerId, position } }),
+      endDraft: () => dispatch({ type: 'END_DRAFT' }),
+
+      setupTournament: (year, teams) => dispatch({ type: 'SETUP_TOURN', payload: { year, teams } }),
+      setWinner: (matchId, winnerId) => dispatch({ type: 'SET_WINNER', payload: { matchId, winnerId } }),
+
+      reset: () => dispatch({ type: 'RESET' }),
+    }), [state.db.users]);
+
+    const s = useMemo(() => ({
+      team: id => state.db.teams.find(t => t.id === id),
+      user: id => state.db.users.find(u => u.id === id),
+      game: id => state.db.games.find(g => g.id === id),
+
+      teamPlayers: id => state.db.users.filter(u => u.teamId === id && u.role === ROLES.PLAYER),
+      teamCoach: id => {
+        const t = state.db.teams.find(x => x.id === id);
+        return t ? state.db.users.find(u => u.id === t.coachId) : null;
+      },
+
+      teamGames: id => state.db.games.filter(g => (g.team1Id === id || g.team2Id === id) && g.status !== GAME_STATUS.CANCELLED),
+      teamPractices: id => state.db.practices.filter(p => p.teamId === id),
+
+      gameStats: id => (state.db.gameStats || []).filter(x => x.gameId === id),
+
+gameStat: (gameId, playerId) =>
+  (state.db.gameStats || []).find(x => x.gameId === gameId && x.playerId === playerId),
+
+lineup: (gameId, teamId) =>
+  (state.db.lineups || []).find(l => l.gameId === gameId && l.teamId === teamId),
+
+onCourtPlayers: (gameId, teamId) => {
+  const l = (state.db.lineups || []).find(x => x.gameId === gameId && x.teamId === teamId);
+  const ids = l?.onCourt || [];
+  return ids.map(id => state.db.users.find(u => u.id === id)).filter(Boolean);
+},
+
+benchPlayers: (gameId, teamId) => {
+  const l = (state.db.lineups || []).find(x => x.gameId === gameId && x.teamId === teamId);
+  const on = new Set(l?.onCourt || []);
+  const roster = state.db.users.filter(u => u.role === ROLES.PLAYER && u.teamId === teamId);
+  return roster.filter(p => !on.has(p.id)).sort((a,b) => (a.name||'').localeCompare(b.name||''));
+},
+
+      rsvp: (eventType, eventId, userId) => state.db.rsvps.find(r => r.eventType === eventType && r.eventId === eventId && r.userId === userId),
+      confirmed: (eventType, eventId) => state.db.rsvps.filter(r => r.eventType === eventType && r.eventId === eventId && r.status === RSVP_STATUS.CONFIRMED).length,
+
+      ranked: () => [...state.db.teams].sort((a, b) => {
+        const aw = a.wins / (a.wins + a.losses) || 0;
+        const bw = b.wins / (b.wins + b.losses) || 0;
+        return bw !== aw ? bw - aw : (b.pointsFor - b.pointsAgainst) - (a.pointsFor - a.pointsAgainst);
+      }),
+
+      upcomingGames: () => state.db.games.filter(g => g.status === GAME_STATUS.SCHEDULED && (!g.date || g.date >= todayISO())),
+      completedGames: () => state.db.games.filter(g => g.status === GAME_STATUS.COMPLETED),
+      liveGames: () => state.db.games.filter(g => g.status === GAME_STATUS.IN_PROGRESS),
+
+      upcomingPractices: () => state.db.practices.filter(p => p.status !== 'cancelled' && (!p.date || p.date >= todayISO())),
+
+      unassignedPlayers: () => state.db.users.filter(u => u.role === ROLES.PLAYER && !u.teamId),
+
+      referees: () => state.db.users.filter(u => u.role === ROLES.REFEREE),
+      scorers: () => state.db.users.filter(u => u.role === ROLES.SCORER),
+      coaches: () => state.db.users.filter(u => u.role === ROLES.COACH),
+
+      currentDraftTeam: () => {
+        const d = state.db.draft;
+        if (d.status !== DRAFT_STATUS.IN_PROGRESS) return null;
+        return state.db.teams.find(t => t.id === d.order[d.currentPickIndex % d.order.length]);
+      },
+
+      myAssignedGames: (userId) => state.db.games
+        .filter(g => g.status === GAME_STATUS.SCHEDULED && (g.refereeId === userId || g.scorerId === userId))
+        .sort((a,b) => (a.date||'').localeCompare(b.date||'')),
+
+    }), [state.db]);
+
+    return (
+      <AppContext.Provider value={{ state, a, s, ROLES, GAME_STATUS, RSVP_STATUS, DRAFT_STATUS }}>
+        {children}
+      </AppContext.Provider>
+    );
+  }
+
+  const useApp = () => useContext(AppContext);
+
+  // ===== ICONS =====
+  const Icon = {
+    Ball: ({ c = "w-6 h-6" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><circle cx="12" cy="12" r="10"/><path d="M12 2v20M2 12h20"/></svg>,
+    Team: ({ c = "w-6 h-6" }) => <svg viewBox="0 0 24 24" fill="currentColor" className={c}><path d="M16 11c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 3-1.34 3-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>,
+    Cal: ({ c = "w-6 h-6" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg>,
+    Trophy: ({ c = "w-6 h-6" }) => <svg viewBox="0 0 24 24" fill="currentColor" className={c}><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H8v2h8v-2h-3v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2z"/></svg>,
+    User: ({ c = "w-6 h-6" }) => <svg viewBox="0 0 24 24" fill="currentColor" className={c}><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>,
+    Check: ({ c = "w-4 h-4" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" className={c}><polyline points="20 6 9 17 4 12"/></svg>,
+    Plus: ({ c = "w-5 h-5" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>,
+    Left: ({ c = "w-5 h-5" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><polyline points="15 18 9 12 15 6"/></svg>,
+    Right: ({ c = "w-5 h-5" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><polyline points="9 18 15 12 9 6"/></svg>,
+    X: ({ c = "w-5 h-5" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>,
+    Stats: ({ c = "w-6 h-6" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>,
+    Draft: ({ c = "w-6 h-6" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>,
+    Out: ({ c = "w-6 h-6" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>,
+    Up: ({ c = "w-4 h-4" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><polyline points="18 15 12 9 6 15"/></svg>,
+    Down: ({ c = "w-4 h-4" }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={c}><polyline points="6 9 12 15 18 9"/></svg>,
+  };
+
+  // ===== UI =====
+  const Btn = ({ children, v = 'primary', sz = 'md', cls = '', dis = false, ...p }) => {
+    const vs = {
+      primary: 'bg-violet-600 text-white hover:bg-violet-700',
+      secondary: 'bg-slate-800 text-white',
+      outline: 'border-2 border-slate-800 hover:bg-slate-50',
+      success: 'bg-emerald-500 text-white hover:bg-emerald-600',
+      danger: 'bg-rose-500 text-white hover:bg-rose-600',
+      ghost: 'text-slate-600 hover:bg-slate-100'
+    };
+    const szs = { sm: 'px-3 py-1.5 text-sm', md: 'px-4 py-2.5', lg: 'px-6 py-3.5 text-lg' };
+    return (
+      <button
+        className={`font-bold rounded-xl transition-all flex items-center justify-center gap-2 active:scale-95 ${vs[v]} ${szs[sz]} ${dis ? 'opacity-50 cursor-not-allowed' : ''} ${cls}`}
+        disabled={dis}
+        {...p}
+      >
+        {children}
+      </button>
+    );
+  };
+
+  const Card = ({ children, cls = '', onClick, hover }) => (
+    <div className={`bg-white border-2 border-slate-800 rounded-2xl ${hover ? 'hover:shadow-lg hover:-translate-y-0.5 transition-all cursor-pointer' : ''} ${cls}`} onClick={onClick}>
+      {children}
+    </div>
+  );
+
+  const Inp = ({ label, cls = '', ...p }) => (
+    <div className={`space-y-1 ${cls}`}>
+      {label && <label className="block text-sm font-bold text-slate-700">{label}</label>}
+      <input className="w-full px-4 py-3 border-2 border-slate-300 rounded-xl focus:border-violet-500 focus:outline-none" {...p}/>
+    </div>
+  );
+
+  const Sel = ({ label, opts, cls = '', ...p }) => (
+    <div className={`space-y-1 ${cls}`}>
+      {label && <label className="block text-sm font-bold text-slate-700">{label}</label>}
+      <select className="w-full px-4 py-3 border-2 border-slate-300 rounded-xl focus:border-violet-500 focus:outline-none bg-white" {...p}>
+        {opts.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
+      </select>
+    </div>
+  );
+
+  const Badge = ({ children, v = 'default', sz = 'md', cls = '' }) => {
+    const vs = {
+      default: 'bg-slate-100 text-slate-800',
+      primary: 'bg-violet-100 text-violet-800',
+      success: 'bg-emerald-100 text-emerald-800',
+      warning: 'bg-amber-100 text-amber-800',
+      danger: 'bg-rose-100 text-rose-800'
+    };
+    const szs = { sm: 'px-2 py-0.5 text-xs', md: 'px-3 py-1 text-sm', lg: 'px-4 py-1.5' };
+    return <span className={`inline-flex items-center font-bold rounded-full ${vs[v]} ${szs[sz]} ${cls}`}>{children}</span>;
+  };
+
+  const Modal = ({ open, onClose, title, children }) => !open ? null : (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose}/>
+      <div className="relative bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] overflow-hidden">
+        <div className="flex items-center justify-between p-4 border-b">
+          <h2 className="text-xl font-black">{title}</h2>
+          <button onClick={onClose} className="p-2 hover:bg-slate-100 rounded-full"><Icon.X/></button>
+        </div>
+        <div className="p-4 overflow-y-auto max-h-[70vh]">{children}</div>
+      </div>
+    </div>
+  );
+
+  const Empty = ({ icon: I, title, desc, action }) => (
+    <div className="flex flex-col items-center py-10 text-center">
+      {I && <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mb-4 text-slate-400"><I c="w-8 h-8"/></div>}
+      <h3 className="font-bold text-slate-900 mb-1">{title}</h3>
+      {desc && <p className="text-slate-500 mb-4">{desc}</p>}
+      {action}
+    </div>
+  );
+
+  function Toggle({ label, value, onChange }) {
+    return (
+      <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl">
+        <span className="font-bold text-slate-700">{label}</span>
+        <button
+          onClick={() => onChange(!value)}
+          className={`w-12 h-7 rounded-full relative transition-all ${value ? 'bg-violet-600' : 'bg-slate-300'}`}
+        >
+          <span className={`absolute top-0.5 w-6 h-6 bg-white rounded-full transition-all ${value ? 'left-5' : 'left-0.5'}`}/>
+        </button>
+      </div>
+    );
+  }
+
+  // RSVP UI like your mock (YES/NO or RSVP badges)
+  function RSVPControl({ eventType, eventId, userId, comingCount }) {
+    const { s, a, RSVP_STATUS } = useApp();
+    const r = s.rsvp(eventType, eventId, userId);
+
+    const confirmed = r?.status === RSVP_STATUS.CONFIRMED;
+    const declined = r?.status === RSVP_STATUS.DECLINED;
+
+    if (confirmed) {
+      return (
+        <div className="flex flex-col items-end gap-1">
+          <Badge v="success" sz="sm" cls="bg-emerald-500 text-white">RSVPED</Badge>
+          <div className="text-[11px] text-slate-500 font-bold">{comingCount} COMING</div>
+        </div>
+      );
+    }
+
+    if (declined) {
+      return (
+        <div className="flex flex-col items-end gap-1">
+          <Badge v="danger" sz="sm" cls="bg-rose-500 text-white">NOT COMING</Badge>
+          <div className="text-[11px] text-slate-500 font-bold">{comingCount} COMING</div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex flex-col items-end gap-1">
+        <div className="text-[11px] text-slate-500 font-black">CAN YOU MAKE IT?</div>
+        <div className="flex gap-2">
+          <button
+            onClick={() => a.setRSVP(eventType, eventId, userId, RSVP_STATUS.CONFIRMED)}
+            className="px-3 py-1 rounded-full bg-emerald-500 text-white font-black text-xs active:scale-95"
+          >
+            YES
+          </button>
+          <button
+            onClick={() => a.setRSVP(eventType, eventId, userId, RSVP_STATUS.DECLINED)}
+            className="px-3 py-1 rounded-full bg-rose-500 text-white font-black text-xs active:scale-95"
+          >
+            NO
+          </button>
+        </div>
+        <div className="text-[11px] text-slate-500 font-bold">{comingCount} COMING</div>
+      </div>
+    );
+  }
+
+  // ===== NAV =====
+// ===== NAV =====
+function Nav({ tab, setTab }) {
+  const { state, ROLES, DRAFT_STATUS } = useApp();
+  const u = state.user;
+
+  // Let coaches access Draft once it starts (and after it's completed to view results)
+  const draftStatus = state.db.draft.status;
+  const coachCanSeeDraft =
+    u?.role === ROLES.COACH &&
+    (draftStatus === DRAFT_STATUS.IN_PROGRESS || draftStatus === DRAFT_STATUS.COMPLETED);
+
+  const tabs = [
+    { id: 'games', i: Icon.Ball, l: 'GAMES' },
+    { id: 'teams', i: Icon.Team, l: 'TEAMS' },
+    { id: 'calendar', i: Icon.Cal, l: 'CALENDAR' },
+    { id: 'tourney', i: Icon.Trophy, l: 'TOURNEY' },
+
+    ...(u?.role === ROLES.LEAGUE_MANAGER
+      ? [
+          { id: 'draft', i: Icon.Draft, l: 'DRAFT' },
+          { id: 'stats', i: Icon.Stats, l: 'STATS' },
+        ]
+      : u?.role === ROLES.COACH
+        ? [
+            ...(coachCanSeeDraft ? [{ id: 'draft', i: Icon.Draft, l: 'DRAFT' }] : []),
+            { id: 'stats', i: Icon.Stats, l: 'STATS' },
+          ]
+        : []),
+
+    { id: 'me', i: Icon.User, l: 'ME' },
+  ];
+
+  return (
+    <nav className="fixed bottom-0 left-0 right-0 bg-white border-t-2 border-slate-800 z-50">
+      <div className="max-w-lg mx-auto flex justify-around py-2">
+        {tabs.map(({ id, i: I, l }) => (
+          <button
+            key={id}
+            onClick={() => setTab(id)}
+            className={`flex flex-col items-center gap-0.5 py-1 px-2 rounded-lg transition-all ${
+              tab === id ? 'text-violet-600 bg-violet-50 scale-105' : 'text-slate-400'
+            }`}
+          >
+            <I c="w-5 h-5" />
+            <span className="text-[10px] font-bold">{l}</span>
+          </button>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
+
+  // ===== AUTH =====
+  function Auth() {
+    const { state, a } = useApp();
+    const [mode, setMode] = useState('login');
+    const [f, setF] = useState({ email: '', password: '', name: '', role: ROLES.PLAYER, position: '' });
+    const [err, setErr] = useState('');
+
+    const submit = e => {
+      e.preventDefault();
+      setErr('');
+      if (mode === 'login') {
+        if (!a.login(f.email, f.password)) setErr('Invalid credentials');
+      } else {
+        if (state.db.users.find(u => u.email === f.email)) return setErr('Email already exists');
+        if (!f.name || !f.email || !f.password) return setErr('Fill all fields');
+        a.register(f);
+      }
+    };
+
+    const roleOptions = [
+      { v: ROLES.PLAYER, l: 'Player' },
+      { v: ROLES.COACH, l: 'Coach' },
+      { v: ROLES.REFEREE, l: 'Referee' },
+      { v: ROLES.SCORER, l: 'Scorer' },
+      { v: ROLES.LEAGUE_MANAGER, l: 'League Manager' },
+    ];
+
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-violet-900 via-slate-900 to-slate-900 flex items-center justify-center p-4">
+        <Card cls="w-full max-w-md overflow-hidden">
+          <div className="bg-violet-600 p-6 text-center">
+            <div className="w-16 h-16 bg-white/20 rounded-full flex items-center justify-center mx-auto mb-3">
+              <Icon.Ball c="w-8 h-8 text-white"/>
+            </div>
+            <h1 className="text-2xl font-black text-white">HOPKINS INTRAMURAL</h1>
+            <p className="text-violet-200">Basketball League</p>
+          </div>
+
+          <form onSubmit={submit} className="p-6 space-y-4">
+            <div className="flex gap-2 p-1 bg-slate-100 rounded-xl">
+              <button type="button" onClick={() => setMode('login')}
+                className={`flex-1 py-2 rounded-lg font-bold text-sm ${mode === 'login' ? 'bg-white shadow' : 'text-slate-500'}`}>
+                Sign In
+              </button>
+              <button type="button" onClick={() => setMode('register')}
+                className={`flex-1 py-2 rounded-lg font-bold text-sm ${mode === 'register' ? 'bg-white shadow' : 'text-slate-500'}`}>
+                Register
+              </button>
+            </div>
+
+            {mode === 'register' && <Inp label="Full Name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required/>}
+            <Inp label="Email" type="email" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} required/>
+            <Inp label="Password" type="password" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} required/>
+
+            {mode === 'register' && (
+              <>
+                <Sel label="I am a..." opts={roleOptions} value={f.role} onChange={e => setF({ ...f, role: e.target.value, position: '' })}/>
+                {f.role === ROLES.PLAYER &&
+                  <Sel label="Position" opts={[{ v: '', l: 'Select' }, ...POSITIONS.map(p => ({ v: p, l: p }))]}
+                    value={f.position} onChange={e => setF({ ...f, position: e.target.value })}/>
+                }
+              </>
+            )}
+
+            {err && <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-600 text-sm">{err}</div>}
+            <Btn type="submit" cls="w-full" sz="lg">{mode === 'login' ? 'Sign In' : 'Create Account'}</Btn>
+          </form>
+        </Card>
+      </div>
+    );
+  }
+
+  // ===== GAMES =====
+  function Games() {
+    const { state, a, s, ROLES, GAME_STATUS } = useApp();
+    const u = state.user;
+    const isMgr = u?.role === ROLES.LEAGUE_MANAGER;
+
+    const [addOpen, setAddOpen] = useState(false);
+    const [scoreGameId, setScoreGameId] = useState(null);
+
+const [editOpen, setEditOpen] = useState(false);
+const [editGame, setEditGame] = useState(null);
+
+    const [viewGame, setViewGame] = useState(null);
+
+    const [assignOpen, setAssignOpen] = useState(false);
+    const [assignGame, setAssignGame] = useState(null);
+
+    const live = s.liveGames();
+    const upcoming = s.upcomingGames().filter(g => g.status !== GAME_STATUS.CANCELLED);
+    const completed = s.completedGames();
+
+    const canScore = g => (u?.role === ROLES.SCORER && g.scorerId === u?.id);
+
+
+    return (
+      <div className="p-4 pb-24">
+        <div className="flex justify-between items-center mb-6">
+          <h1 className="text-3xl font-black text-violet-600">GAMES</h1>
+          {isMgr && <Btn sz="sm" onClick={() => setAddOpen(true)}><Icon.Plus c="w-4 h-4"/> Add</Btn>}
+        </div>
+
+        {live.length > 0 && (
+          <section className="mb-6">
+            <h2 className="font-black mb-3 flex items-center gap-2"><span className="w-2 h-2 bg-rose-500 rounded-full animate-pulse"/>LIVE</h2>
+            {live.map(g => {
+              const t1 = s.team(g.team1Id);
+              const t2 = s.team(g.team2Id);
+              return (
+                <Card key={g.id} cls="p-4 border-rose-500 bg-rose-50 mb-3">
+                  <Badge v="danger" sz="sm"><span className="w-1.5 h-1.5 bg-rose-500 rounded-full animate-pulse mr-1"/>LIVE</Badge>
+                  <div className="flex justify-between mt-3">
+                    <div>
+                      <p className="font-black text-lg">{t1?.name}</p>
+                      <p className="font-black text-lg">{t2?.name}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="font-black text-3xl text-violet-600">{g.team1Score}</p>
+                      <p className="font-black text-3xl text-violet-600">{g.team2Score}</p>
+                    </div>
+                  </div>
+                  {canScore(g) && <Btn cls="w-full mt-3" sz="sm" onClick={() => setScoreGameId(g.id)}>Record Score</Btn>}
+                </Card>
+              );
+            })}
+          </section>
+        )}
+
+        <section className="mb-6">
+          <h2 className="font-black mb-3">UPCOMING</h2>
+          {upcoming.length === 0 ? <Empty icon={Icon.Cal} title="No upcoming games"/> : upcoming.map(g => {
+            const t1 = s.team(g.team1Id);
+            const t2 = s.team(g.team2Id);
+            const ref = g.refereeId ? s.user(g.refereeId) : null;
+            const scr = g.scorerId ? s.user(g.scorerId) : null;
+
+            return (
+              <Card key={g.id} cls="p-4 mb-3" hover>
+                <div className="flex justify-between">
+                  <div>
+                    <p className="font-black text-violet-600">{t1?.name} VS. {t2?.name}</p>
+                    <p className="text-sm text-slate-500">{g.date}, {g.time}</p>
+                    <p className="text-xs text-slate-400">Court {g.courtId}</p>
+                  </div>
+
+                  <div className="flex flex-col gap-2 items-end">
+                    <Badge v={ref ? 'default' : 'warning'} sz="sm">{ref ? `REF: ${ref.name.split(' ')[0]}` : 'NEED REF'}</Badge>
+                    <Badge v={scr ? 'default' : 'warning'} sz="sm">{scr ? `SCORER: ${scr.name.split(' ')[0]}` : 'NEED SCORER'}</Badge>
+
+                    {isMgr && (
+  <div className="flex gap-2">
+    <Btn
+      sz="sm"
+      v="outline"
+      onClick={() => { setAssignGame(g); setAssignOpen(true); }}
+    >
+      Assign
+    </Btn>
+
+    <Btn
+      sz="sm"
+      v="outline"
+      onClick={() => { setEditGame(g); setEditOpen(true); }}
+    >
+      Edit
+    </Btn>
+  </div>
+)}
+
+                  </div>
+                </div>
+
+                {isMgr && g.refereeId && g.scorerId && (
+                  <div className="grid grid-cols-2 gap-2 mt-3">
+                    <Btn v="success" sz="sm" cls="w-full" onClick={() => a.startGame(g.id)}>Start Game</Btn>
+                    <Btn v="danger" sz="sm" cls="w-full" onClick={() => a.cancelGame(g.id)}>Cancel</Btn>
+                  </div>
+                )}
+              </Card>
+            );
+          })}
+        </section>
+
+        <section>
+          <h2 className="font-black mb-3">RECENT</h2>
+          {completed.length === 0 ? <Empty icon={Icon.Ball} title="No completed games"/> : completed.slice().reverse().slice(0, 12).map(g => {
+            const t1 = s.team(g.team1Id);
+            const t2 = s.team(g.team2Id);
+            const w = g.team1Score > g.team2Score;
+            return (
+              <Card key={g.id} cls="p-4 mb-3 cursor-pointer" onClick={() => setViewGame(g)}>
+                <div className="flex justify-between">
+                  <div>
+                    <p className={`font-black ${w ? 'text-emerald-600' : 'text-slate-600'}`}>{t1?.name} {w && '✓'}</p>
+                    <p className={`font-black ${!w ? 'text-emerald-600' : 'text-slate-600'}`}>{t2?.name} {!w && '✓'}</p>
+                    <p className="text-xs text-slate-400 mt-1">{g.date}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className={`font-black text-xl ${w ? 'text-emerald-600' : 'text-slate-400'}`}>{g.team1Score}</p>
+                    <p className={`font-black text-xl ${!w ? 'text-emerald-600' : 'text-slate-400'}`}>{g.team2Score}</p>
+                    <p className="text-xs text-violet-600 mt-1">STATS →</p>
+                  </div>
+                </div>
+              </Card>
+            );
+          })}
+        </section>
+
+        <AddGameModal
+  open={addOpen}
+  onClose={() => setAddOpen(false)}
+  teams={state.db.teams}
+  existingGames={state.db.games}
+  a={a}
+/>
+{scoreGameId && <ScoreModal gameId={scoreGameId} onClose={() => setScoreGameId(null)} />}
+
+{viewGame && <ViewGameModal game={viewGame} onClose={() => setViewGame(null)} s={s}/>}
+
+        {assignOpen && assignGame && (
+          <AssignOfficialsModal
+            open={assignOpen}
+            onClose={() => { setAssignOpen(false); setAssignGame(null); }}
+            game={assignGame}
+            s={s}
+            a={a}
+          />
+        )} {editOpen && editGame && (
+  <EditGameModal
+    open={editOpen}
+    onClose={() => { setEditOpen(false); setEditGame(null); }}
+    game={editGame}
+    teams={state.db.teams}
+    existingGames={state.db.games}
+    a={a}
+  />
+)}
+      </div>
+    );
+  }
+
+  function AddGameModal({ open, onClose, teams, existingGames, a }) {
+  const [f, setF] = useState({ team1Id: '', team2Id: '', date: '', time: TIME_SLOTS[0], courtId: 1 });
+  const [err, setErr] = useState('');
+
+  const hasConflict = (date, time, courtId) => {
+    return (existingGames || []).some(g =>
+      g.status !== GAME_STATUS.CANCELLED &&
+      g.date === date &&
+      g.time === time &&
+      String(g.courtId) === String(courtId)
+    );
+  };
+
+  const submit = e => {
+    e.preventDefault();
+    setErr('');
+
+    if (!f.team1Id || !f.team2Id || !f.date) {
+      setErr('Please select both teams and a date.');
+      return;
+    }
+
+    // Prevent two games on same court at same date/time
+    if (hasConflict(f.date, f.time, f.courtId)) {
+      setErr(`Court ${f.courtId} is already booked at ${f.time} on ${f.date}. Pick a different time/court.`);
+      return;
+    }
+
+    a.addGame(f);
+    setF({ team1Id: '', team2Id: '', date: '', time: TIME_SLOTS[0], courtId: 1 });
+    onClose();
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Schedule Game">
+      <form onSubmit={submit} className="space-y-4">
+        <Sel
+          label="Team 1"
+          opts={[{ v: '', l: 'Select' }, ...teams.map(t => ({ v: t.id, l: t.name }))]}
+          value={f.team1Id}
+          onChange={e => setF({ ...f, team1Id: e.target.value })}
+        />
+        <Sel
+          label="Team 2"
+          opts={[
+            { v: '', l: 'Select' },
+            ...teams.filter(t => t.id !== f.team1Id).map(t => ({ v: t.id, l: t.name }))
+          ]}
+          value={f.team2Id}
+          onChange={e => setF({ ...f, team2Id: e.target.value })}
+        />
+        <Inp
+          label="Date"
+          type="date"
+          value={f.date}
+          onChange={e => setF({ ...f, date: e.target.value })}
+        />
+        <div className="grid grid-cols-2 gap-4">
+          <Sel
+            label="Time"
+            opts={TIME_SLOTS.map(t => ({ v: t, l: t }))}
+            value={f.time}
+            onChange={e => setF({ ...f, time: e.target.value })}
+          />
+          <Sel
+            label="Court"
+            opts={COURTS.map(c => ({ v: c, l: `Court ${c}` }))}
+            value={f.courtId}
+            onChange={e => setF({ ...f, courtId: +e.target.value })}
+          />
+        </div>
+
+        {err && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-600 text-sm font-bold">
+            {err}
+          </div>
+        )}
+
+        <div className="flex gap-3 pt-4">
+          <Btn type="button" v="outline" cls="flex-1" onClick={onClose}>Cancel</Btn>
+          <Btn type="submit" cls="flex-1">Schedule</Btn>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+function EditGameModal({ open, onClose, game, teams, existingGames, a }) {
+  const [f, setF] = useState({
+    team1Id: game.team1Id,
+    team2Id: game.team2Id,
+    date: game.date || '',
+    time: game.time || TIME_SLOTS[0],
+    courtId: game.courtId || 1,
+  });
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    setF({
+      team1Id: game.team1Id,
+      team2Id: game.team2Id,
+      date: game.date || '',
+      time: game.time || TIME_SLOTS[0],
+      courtId: game.courtId || 1,
+    });
+    setErr('');
+  }, [game?.id]);
+
+  const hasConflict = (date, time, courtId) => {
+    return (existingGames || []).some(g =>
+      g.id !== game.id &&
+      g.status !== GAME_STATUS.CANCELLED &&
+      g.date === date &&
+      g.time === time &&
+      String(g.courtId) === String(courtId)
+    );
+  };
+
+  const submit = e => {
+    e.preventDefault();
+    setErr('');
+
+    if (!f.team1Id || !f.team2Id || !f.date) {
+      setErr('Please select both teams and a date.');
+      return;
+    }
+    if (f.team1Id === f.team2Id) {
+      setErr('Teams must be different.');
+      return;
+    }
+    if (hasConflict(f.date, f.time, f.courtId)) {
+      setErr(`Court ${f.courtId} is already booked at ${f.time} on ${f.date}.`);
+      return;
+    }
+
+    a.editGame(game.id, f.team1Id, f.team2Id, f.date, f.time, f.courtId);
+    onClose();
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Edit Game">
+      <form onSubmit={submit} className="space-y-4">
+        <Sel
+          label="Team 1"
+          opts={[{ v: '', l: 'Select' }, ...teams.map(t => ({ v: t.id, l: t.name }))]}
+          value={f.team1Id}
+          onChange={e => setF({ ...f, team1Id: e.target.value })}
+        />
+        <Sel
+          label="Team 2"
+          opts={[
+            { v: '', l: 'Select' },
+            ...teams.filter(t => t.id !== f.team1Id).map(t => ({ v: t.id, l: t.name }))
+          ]}
+          value={f.team2Id}
+          onChange={e => setF({ ...f, team2Id: e.target.value })}
+        />
+        <Inp
+          label="Date"
+          type="date"
+          value={f.date}
+          onChange={e => setF({ ...f, date: e.target.value })}
+        />
+        <div className="grid grid-cols-2 gap-4">
+          <Sel
+            label="Time"
+            opts={TIME_SLOTS.map(t => ({ v: t, l: t }))}
+            value={f.time}
+            onChange={e => setF({ ...f, time: e.target.value })}
+          />
+          <Sel
+            label="Court"
+            opts={COURTS.map(c => ({ v: c, l: `Court ${c}` }))}
+            value={f.courtId}
+            onChange={e => setF({ ...f, courtId: +e.target.value })}
+          />
+        </div>
+
+        {err && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-600 text-sm font-bold">
+            {err}
+          </div>
+        )}
+
+        <div className="flex gap-3 pt-4">
+          <Btn type="button" v="outline" cls="flex-1" onClick={onClose}>Cancel</Btn>
+          <Btn type="submit" cls="flex-1">Save</Btn>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+
+  function AssignOfficialsModal({ open, onClose, game, s, a }) {
+    const t1p = s.teamPlayers(game.team1Id).map(x => x.id);
+    const t2p = s.teamPlayers(game.team2Id).map(x => x.id);
+    const forbidden = new Set([...t1p, ...t2p]);
+
+    const refs = s.referees().filter(r => !forbidden.has(r.id));
+    const scorers = s.scorers().filter(r => !forbidden.has(r.id));
+
+    const [refId, setRefId] = useState(game.refereeId || '');
+    const [scrId, setScrId] = useState(game.scorerId || '');
+
+    const submit = e => {
+      e.preventDefault();
+      if (refId) a.assignRef(game.id, refId);
+      if (scrId) a.assignScorer(game.id, scrId);
+      onClose();
+    };
+
+    return (
+      <Modal open={open} onClose={onClose} title="Assign Ref & Scorer">
+        <form onSubmit={submit} className="space-y-4">
+          <Sel label="Referee" value={refId} onChange={e => setRefId(e.target.value)}
+               opts={[{ v: '', l: refs.length ? 'Select referee' : 'No referee accounts' }, ...refs.map(u => ({ v: u.id, l: u.name }))]}/>
+          <Sel label="Scorer" value={scrId} onChange={e => setScrId(e.target.value)}
+               opts={[{ v: '', l: scorers.length ? 'Select scorer' : 'No scorer accounts' }, ...scorers.map(u => ({ v: u.id, l: u.name }))]}/>
+          <div className="flex gap-3 pt-4">
+            <Btn type="button" v="outline" cls="flex-1" onClick={onClose}>Close</Btn>
+            <Btn type="submit" cls="flex-1">Save</Btn>
+          </div>
+        </form>
+      </Modal>
+    );
+  }
+
+  function ScoreModal({ gameId, onClose }) {
+  const { state, s, a, ROLES } = useApp();
+  const game = s.game(gameId);
+  if (!game) return null;
+
+  const u = state.user;
+  const canScore = (u?.role === ROLES.SCORER && game.scorerId === u?.id);
+
+  const t1 = s.team(game.team1Id);
+  const t2 = s.team(game.team2Id);
+
+  const [mode, setMode] = useState('2'); // '2' | '3' | 'FT' | 'REB' | 'AST' | 'STL' | 'BLK' | 'TO' | 'PF'
+  const [made, setMade] = useState(true); // for shots
+  const [subOpen, setSubOpen] = useState(false);
+  const [subCtx, setSubCtx] = useState(null); // { teamId, outId }
+
+  const [, forceTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => forceTick(x => x + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const on1 = s.onCourtPlayers(game.id, game.team1Id);
+  const on2 = s.onCourtPlayers(game.id, game.team2Id);
+  const bench1 = s.benchPlayers(game.id, game.team1Id);
+  const bench2 = s.benchPlayers(game.id, game.team2Id);
+
+  const minutesLive = (pid) => {
+    const gs = s.gameStat(game.id, pid);
+    if (!gs) return '0.0';
+    const base = gs.secondsPlayed || 0;
+    const add = (gs.isOnCourt && gs.lastInAt) ? Math.max(0, Math.floor((Date.now() - gs.lastInAt) / 1000)) : 0;
+    return ((base + add) / 60).toFixed(1);
+  };
+
+  const line = (pid) => {
+    const gs = s.gameStat(game.id, pid) || emptyGameLine();
+    return {
+      pts: gs.points || 0,
+      reb: gs.reb || 0,
+      ast: gs.ast || 0,
+      pm: gs.plusMinus || 0,
+      fg: `${gs.fgm || 0}/${gs.fga || 0}`,
+      tp: `${gs.tpm || 0}/${gs.tpa || 0}`,
+      ft: `${gs.ftm || 0}/${gs.fta || 0}`,
+    };
+  };
+
+  const apply = (pid, tid) => {
+    if (!canScore) return;
+    a.recordStat(game.id, pid, tid, mode, (mode === '2' || mode === '3' || mode === 'FT') ? made : true);
+  };
+
+  const openSub = (teamId, outId) => {
+    if (!canScore) return;
+    setSubCtx({ teamId, outId });
+    setSubOpen(true);
+  };
+
+  const doSub = (inId) => {
+    if (!subCtx) return;
+    a.subPlayer(game.id, subCtx.teamId, subCtx.outId, inId);
+    setSubOpen(false);
+    setSubCtx(null);
+  };
+
+  const TeamPanel = ({ team, teamId, onCourt, bench }) => (
+    <div className="mb-5">
+      <div className="flex items-center justify-between mb-2">
+        <h3 className="font-black text-sm text-slate-700">{team?.name} — ON COURT</h3>
+        <Badge v="primary" sz="sm">{onCourt.length}/5</Badge>
+      </div>
+
+      {onCourt.length === 0 ? (
+        <Card cls="p-3 bg-slate-50">
+          <p className="text-xs text-slate-500 font-bold">
+            No lineup set. (This app auto-picks the first 5 alphabetically at Start Game.)
+          </p>
+        </Card>
+      ) : (
+        <div className="space-y-2">
+          {onCourt.map(p => {
+            const l = line(p.id);
+            return (
+              <Card key={p.id} cls="p-3">
+                <div className="flex justify-between items-start gap-2">
+                  <button
+                    className={`text-left flex-1 ${canScore ? 'active:scale-[0.99]' : 'opacity-60'}`}
+                    onClick={() => apply(p.id, teamId)}
+                    disabled={!canScore}
+                    title={canScore ? 'Tap to record selected stat' : 'Only assigned scorer can record'}
+                  >
+                    <div className="flex items-center justify-between">
+                      <p className="font-black text-violet-700">{p.name}</p>
+                      <Badge v="default" sz="sm">MIN {minutesLive(p.id)}</Badge>
+                    </div>
+                    <p className="text-xs text-slate-500 font-bold mt-1">
+                      PTS {l.pts} • REB {l.reb} • AST {l.ast} • +/- {l.pm}
+                    </p>
+                    <p className="text-[11px] text-slate-400 font-bold">
+                      FG {l.fg} • 3P {l.tp} • FT {l.ft}
+                    </p>
+                  </button>
+
+                  <Btn v="outline" sz="sm" cls="shrink-0" dis={!canScore} onClick={() => openSub(teamId, p.id)}>
+                    Sub
+                  </Btn>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="mt-3">
+        <p className="text-xs font-black text-slate-400 mb-1">BENCH</p>
+        {bench.length === 0 ? (
+          <p className="text-xs text-slate-400">No bench players</p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {bench.map(p => (
+              <span key={p.id} className="px-3 py-1.5 bg-slate-100 rounded-full text-xs font-bold text-slate-600">
+                {p.name.split(' ')[0]}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <Modal open={true} onClose={onClose} title="Live Scoring + Subs">
+      <div className="flex justify-around p-4 bg-slate-100 rounded-xl mb-4">
+        <div className="text-center">
+          <p className="font-bold text-sm">{t1?.name}</p>
+          <p className="font-black text-4xl text-violet-600">{game.team1Score}</p>
+        </div>
+        <span className="text-2xl font-bold text-slate-300 self-center">VS</span>
+        <div className="text-center">
+          <p className="font-bold text-sm">{t2?.name}</p>
+          <p className="font-black text-4xl text-violet-600">{game.team2Score}</p>
+        </div>
+      </div>
+
+      {!canScore && (
+        <div className="p-3 mb-4 bg-amber-50 border border-amber-200 rounded-xl text-amber-700 text-sm font-bold">
+          You’re not the assigned scorer for this game — stat entry + subs are locked.
+        </div>
+      )}
+
+      {/* Stat picker */}
+      <Card cls="p-3 mb-4">
+        <p className="text-xs font-black text-slate-500 mb-2">STAT MODE (tap a player to apply)</p>
+
+        <div className="flex flex-wrap gap-2 mb-3">
+          {[
+            { k: '2', l: '2PT' },
+            { k: '3', l: '3PT' },
+            { k: 'FT', l: 'FT' },
+            { k: 'REB', l: 'REB' },
+            { k: 'AST', l: 'AST' },
+            { k: 'STL', l: 'STL' },
+            { k: 'BLK', l: 'BLK' },
+            { k: 'TO', l: 'TO' },
+            { k: 'PF', l: 'PF' },
+          ].map(x => (
+            <button
+              key={x.k}
+              onClick={() => setMode(x.k)}
+              className={`px-3 py-2 rounded-xl font-black text-xs border-2 transition-all ${
+                mode === x.k ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-slate-700 border-slate-200'
+              }`}
+            >
+              {x.l}
+            </button>
+          ))}
+        </div>
+
+        {(mode === '2' || mode === '3' || mode === 'FT') && (
+          <div className="flex gap-2">
+            <Btn v={made ? 'success' : 'outline'} sz="sm" cls="flex-1" dis={!canScore} onClick={() => setMade(true)}>
+              Made
+            </Btn>
+            <Btn v={!made ? 'danger' : 'outline'} sz="sm" cls="flex-1" dis={!canScore} onClick={() => setMade(false)}>
+              Miss
+            </Btn>
+          </div>
+        )}
+      </Card>
+
+      <TeamPanel team={t1} teamId={game.team1Id} onCourt={on1} bench={bench1} />
+      <TeamPanel team={t2} teamId={game.team2Id} onCourt={on2} bench={bench2} />
+
+      <Btn v="danger" cls="w-full" onClick={() => { a.endGame(game.id); onClose(); }}>
+        End Game
+      </Btn>
+
+      {/* Sub modal */}
+      <Modal
+        open={subOpen}
+        onClose={() => { setSubOpen(false); setSubCtx(null); }}
+        title="Sub In"
+      >
+        {subCtx && (
+          <>
+            <p className="text-sm text-slate-600 mb-3">
+              Subbing for <span className="font-black">{s.user(subCtx.outId)?.name}</span>
+            </p>
+
+            <div className="space-y-2">
+              {(subCtx.teamId === game.team1Id ? bench1 : bench2).map(p => (
+                <Btn
+                  key={p.id}
+                  v="outline"
+                  cls="w-full justify-start"
+                  onClick={() => doSub(p.id)}
+                >
+                  {p.name}
+                </Btn>
+              ))}
+            </div>
+
+            <Btn v="ghost" cls="w-full mt-4" onClick={() => { setSubOpen(false); setSubCtx(null); }}>
+              Cancel
+            </Btn>
+          </>
+        )}
+      </Modal>
+    </Modal>
+  );
+}
+
+  function ViewGameModal({ game, onClose, s }) {
+    const t1 = s.team(game.team1Id); const t2 = s.team(game.team2Id);
+    const stats = s.gameStats(game.id);
+    const t1s = stats.filter(x => x.teamId === game.team1Id).sort((a, b) => b.points - a.points);
+    const t2s = stats.filter(x => x.teamId === game.team2Id).sort((a, b) => b.points - a.points);
+
+    return (
+      <Modal open={true} onClose={onClose} title="Game Stats">
+        <div className="flex justify-around p-4 bg-violet-50 rounded-xl mb-4">
+          <div className="text-center">
+            <p className="font-bold text-sm">{t1?.name}</p>
+            <p className="font-black text-3xl text-violet-600">{game.team1Score}</p>
+          </div>
+          <span className="text-xl font-bold text-slate-300 self-center">FINAL</span>
+          <div className="text-center">
+            <p className="font-bold text-sm">{t2?.name}</p>
+            <p className="font-black text-3xl text-violet-600">{game.team2Score}</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <h3 className="font-bold text-sm mb-2">{t1?.name}</h3>
+            {t1s.length ? t1s.map(x => (
+              <div key={x.id} className="flex justify-between p-2 bg-slate-50 rounded mb-1">
+                <span>{s.user(x.playerId)?.name.split(' ')[0]}</span>
+                <span className="font-bold text-violet-600">{x.points}</span>
+              </div>
+            )) : <p className="text-xs text-slate-400">No stats</p>}
+          </div>
+
+          <div>
+            <h3 className="font-bold text-sm mb-2">{t2?.name}</h3>
+            {t2s.length ? t2s.map(x => (
+              <div key={x.id} className="flex justify-between p-2 bg-slate-50 rounded mb-1">
+                <span>{s.user(x.playerId)?.name.split(' ')[0]}</span>
+                <span className="font-bold text-violet-600">{x.points}</span>
+              </div>
+            )) : <p className="text-xs text-slate-400">No stats</p>}
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
+  // ===== TEAMS =====
+  function Teams() {
+    const { state, a, s, ROLES } = useApp();
+    const u = state.user;
+    const [addOpen, setAddOpen] = useState(false);
+    const [selTeam, setSelTeam] = useState(null);
+
+    const isMgr = u?.role === ROLES.LEAGUE_MANAGER;
+    const ranked = s.ranked();
+
+    if (selTeam) return <TeamDetail team={selTeam} onBack={() => setSelTeam(null)} />;
+
+    return (
+      <div className="p-4 pb-24">
+        <div className="flex items-center justify-between mb-4">
+          <h1 className="text-3xl font-black text-violet-600">TEAMS</h1>
+          {isMgr && <Btn sz="sm" onClick={() => setAddOpen(true)}><Icon.Plus c="w-4 h-4"/> Add</Btn>}
+        </div>
+
+        {ranked.length === 0 ? <Empty icon={Icon.Team} title="No teams yet"/> : ranked.map((t, i) => {
+          const players = s.teamPlayers(t.id);
+          return (
+            <Card key={t.id} cls="p-4 mb-3" hover onClick={() => setSelTeam(t)}>
+              <div className="flex justify-between items-center">
+                <div className="flex items-center gap-3">
+                  <Badge v="primary" sz="lg">{t.name}</Badge>
+                  <span className="font-black text-2xl">#{i + 1}</span>
+                </div>
+                <div className="flex items-center gap-6">
+                  <div className="flex items-center gap-1 text-slate-500"><Icon.Team c="w-4 h-4"/><span className="text-sm font-bold">{players.length}</span></div>
+                  <div className="flex gap-4">
+                    <div className="text-center">
+                      <p className="text-xs text-slate-400 font-bold">W</p>
+                      <p className="font-black text-xl text-emerald-600">{t.wins}</p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-xs text-slate-400 font-bold">L</p>
+                      <p className="font-black text-xl text-rose-500">{t.losses}</p>
+                    </div>
+                  </div>
+                  <Icon.Right c="text-slate-400"/>
+                </div>
+              </div>
+            </Card>
+          );
+        })}
+
+        <Modal open={addOpen} onClose={() => setAddOpen(false)} title="Create Team">
+          <form onSubmit={e => {
+            e.preventDefault();
+            const name = e.target.name.value;
+            if (name) { a.addTeam({ name }); setAddOpen(false); }
+          }} className="space-y-4">
+            <Inp label="Team Name" name="name" placeholder="e.g. CELTICS" required/>
+            <Inp label="Weekly Practice Time (optional)" name="weeklyPractice" placeholder="e.g. MON, 5-7PM"/>
+            <div className="flex gap-3 pt-4">
+              <Btn type="button" v="outline" cls="flex-1" onClick={() => setAddOpen(false)}>Cancel</Btn>
+              <Btn type="submit" cls="flex-1">Create</Btn>
+            </div>
+          </form>
+        </Modal>
+      </div>
+    );
+  }
+
+  function TeamDetail({ team, onBack }) {
+    const { state, a, s, ROLES } = useApp();
+    const u = state.user;
+
+    const [addMember, setAddMember] = useState(false);
+    const [addPrac, setAddPrac] = useState(false);
+    const [assignCoachOpen, setAssignCoachOpen] = useState(false);
+    const [weeklyOpen, setWeeklyOpen] = useState(false);
+
+    const [reschedOpen, setReschedOpen] = useState(false);
+    const [reschedGame, setReschedGame] = useState(null);
+
+    const players = s.teamPlayers(team.id);
+    const coach = s.teamCoach(team.id);
+    const games = s.teamGames(team.id);
+    const pracs = s.teamPractices(team.id).filter(p => p.status !== 'cancelled');
+
+    const isMgr = u?.role === ROLES.LEAGUE_MANAGER;
+    const isCoach = coach?.id === u?.id;
+    const canManage = isMgr || isCoach;
+
+    const ranked = s.ranked();
+    const rank = ranked.findIndex(t => t.id === team.id) + 1;
+
+    const scheduledGames = games.filter(g => g.status === 'scheduled').sort((a,b)=> (a.date||'').localeCompare(b.date||''));
+    const completedGames = games.filter(g => g.status === 'completed').sort((a,b)=> (b.date||'').localeCompare(a.date||''));
+
+    const coachPool = s.coaches().filter(c => !c.teamId || c.teamId === team.id);
+
+    return (
+      <div className="p-4 pb-24">
+        <button onClick={onBack} className="flex items-center gap-1 text-violet-600 font-bold mb-4"><Icon.Left/> Back</button>
+
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-3">
+            <h1 className="text-3xl font-black">{team.name}</h1>
+            <Badge v="primary" sz="lg">#{rank}</Badge>
+          </div>
+          {canManage && <Btn v="outline" sz="sm" onClick={() => setWeeklyOpen(true)}>Weekly Practice</Btn>}
+        </div>
+
+        <div className="flex items-center gap-6 mb-4">
+          <div className="flex items-center gap-2"><span className="text-emerald-500 font-black text-3xl">W</span><span className="font-black text-3xl">{team.wins}</span></div>
+          <div className="flex items-center gap-2"><span className="text-rose-500 font-black text-3xl">L</span><span className="font-black text-3xl">{team.losses}</span></div>
+        </div>
+
+        <Card cls="p-4 mb-6 border-violet-300 bg-violet-50">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="font-black text-violet-600">WEEKLY PRACTICE TIME</p>
+              <p className="text-sm text-slate-700 font-bold">{team.weeklyPractice || 'Not set yet'}</p>
+            </div>
+            {isMgr && <Btn v="outline" sz="sm" onClick={() => setAssignCoachOpen(true)}>{coach ? 'Change Coach' : 'Assign Coach'}</Btn>}
+          </div>
+          {coach && <p className="text-xs text-slate-600 mt-2"><span className="font-black">Coach:</span> {coach.name}</p>}
+        </Card>
+
+        <section className="mb-6">
+          <h2 className="font-black text-xl mb-2">GAME SCHEDULE</h2>
+
+          {scheduledGames.length === 0 && completedGames.length === 0 ? (
+            <p className="text-slate-500 text-sm">No games</p>
+          ) : (
+            <div className="space-y-2">
+              {scheduledGames.map(g => {
+                const opp = g.team1Id === team.id ? s.team(g.team2Id) : s.team(g.team1Id);
+                return (
+                  <Card key={g.id} cls="p-3">
+                    <div className="flex justify-between items-start">
+                      <div>
+                        <p className="font-black text-violet-600">{team.name} vs. {opp?.name}</p>
+                        <p className="text-xs text-slate-500">{g.date}, {g.time} • Court {g.courtId}</p>
+                      </div>
+                      {canManage && (
+                        <div className="flex gap-2">
+                          <Btn v="ghost" sz="sm" onClick={() => { setReschedGame(g); setReschedOpen(true); }}>Reschedule</Btn>
+                          <Btn v="ghost" sz="sm" onClick={() => a.cancelGame(g.id)}>Cancel</Btn>
+                        </div>
+                      )}
+                    </div>
+                  </Card>
+                );
+              })}
+
+              {completedGames.length > 0 && (
+                <div className="pt-2">
+                  <p className="text-xs font-black text-slate-400 mb-2 mt-2">PAST RESULTS</p>
+                  <div className="space-y-2 max-h-40 overflow-y-auto">
+                    {completedGames.map(g => {
+                      const opp = g.team1Id === team.id ? s.team(g.team2Id) : s.team(g.team1Id);
+                      const isT1 = g.team1Id === team.id;
+                      const ts = isT1 ? g.team1Score : g.team2Score;
+                      const os = isT1 ? g.team2Score : g.team1Score;
+                      const won = ts > os;
+                      return (
+                        <Card key={g.id} cls="p-3">
+                          <div className="flex justify-between">
+                            <div>
+                              <p className="font-bold text-violet-600">{team.name} vs. {opp?.name}</p>
+                              <p className="text-xs text-slate-500">{g.date}</p>
+                            </div>
+                            <p className={`font-black ${won ? 'text-emerald-600' : 'text-rose-500'}`}>{won ? 'W' : 'L'} {ts}-{os}</p>
+                          </div>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section className="mb-6">
+          <div className="flex justify-between items-center mb-2">
+            <h2 className="font-black text-xl">PRACTICES</h2>
+            {canManage && <Btn sz="sm" onClick={() => setAddPrac(true)}><Icon.Plus c="w-4 h-4"/></Btn>}
+          </div>
+
+          {pracs.length === 0 ? (
+            <p className="text-slate-500 text-sm">No practices</p>
+          ) : (
+            <div className="max-h-36 overflow-y-auto space-y-2">
+              {pracs.sort((a,b)=> (a.date||'').localeCompare(b.date||'')).map(p => (
+                <Card key={p.id} cls="p-3">
+                  <div className="flex justify-between">
+                    <div>
+                      <p className="font-black text-violet-600">TEAM PRACTICE</p>
+                      <p className="text-xs text-slate-500">{p.date}, {p.time} • Court {p.courtId}</p>
+                    </div>
+                    {canManage && <Btn v="ghost" sz="sm" onClick={() => a.cancelPractice(p.id)}>Cancel</Btn>}
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section>
+          <div className="flex justify-between items-center mb-2">
+            <h2 className="font-black text-xl">ROSTER <span className="text-slate-400">({players.length} MEMBERS)</span></h2>
+            {canManage && <Btn sz="sm" onClick={() => setAddMember(true)}>ADD MEMBER</Btn>}
+          </div>
+
+          <div className="max-h-56 overflow-y-auto space-y-2">
+            {coach && (
+              <Card cls="p-3 border-violet-300 bg-violet-50">
+                <div className="flex justify-between items-center">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 bg-violet-200 rounded-full flex items-center justify-center"><Icon.User c="w-5 h-5 text-violet-700"/></div>
+                    <div>
+                      <p className="font-black text-violet-700">{coach.name}</p>
+                      <p className="text-xs font-black text-violet-500">COACH</p>
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-500 font-bold">VIEW STATS</p>
+                </div>
+              </Card>
+            )}
+
+            {players.map(p => (
+              <Card key={p.id} cls="p-3">
+                <div className="flex justify-between items-center">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 bg-slate-200 rounded-full flex items-center justify-center"><Icon.User c="w-5 h-5 text-slate-500"/></div>
+                    <div>
+                      <p className="font-black text-violet-700">{p.name}</p>
+                      <p className="text-xs text-slate-500 font-bold">{p.position || 'PLAYER'}</p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-500 font-bold">VIEW STATS</p>
+                    <p className="text-xs text-slate-400">{p.stats.points} pts • {p.stats.gamesPlayed} gp</p>
+                  </div>
+                </div>
+              </Card>
+            ))}
+          </div>
+        </section>
+
+        {/* Assign Coach */}
+        <Modal open={assignCoachOpen} onClose={() => setAssignCoachOpen(false)} title="Assign Coach">
+          {coachPool.length === 0 ? (
+            <p className="text-slate-500 text-center py-4">No coach accounts available</p>
+          ) : (
+            <form onSubmit={e => {
+              e.preventDefault();
+              const cid = e.target.coach.value;
+              if (cid) { a.assignCoach(team.id, cid); setAssignCoachOpen(false); }
+            }} className="space-y-4">
+              <Sel label="Coach" name="coach" opts={[{ v: '', l: 'Select' }, ...coachPool.map(c => ({ v: c.id, l: c.name }))]}/>
+              <div className="flex gap-3 pt-4">
+                <Btn type="button" v="outline" cls="flex-1" onClick={() => setAssignCoachOpen(false)}>Cancel</Btn>
+                <Btn type="submit" cls="flex-1">Assign</Btn>
+              </div>
+            </form>
+          )}
+        </Modal>
+
+        {/* Weekly Practice */}
+        <Modal open={weeklyOpen} onClose={() => setWeeklyOpen(false)} title="Set Weekly Practice Time">
+          <form onSubmit={e => {
+            e.preventDefault();
+            const wp = e.target.wp.value.trim();
+            a.setWeeklyPractice(team.id, wp);
+            setWeeklyOpen(false);
+          }} className="space-y-4">
+            <Inp label="Weekly Practice Time" name="wp" placeholder="e.g. MON, 5-7PM" defaultValue={team.weeklyPractice}/>
+            <div className="flex gap-3 pt-4">
+              <Btn type="button" v="outline" cls="flex-1" onClick={() => setWeeklyOpen(false)}>Cancel</Btn>
+              <Btn type="submit" cls="flex-1">Save</Btn>
+            </div>
+          </form>
+        </Modal>
+
+        {/* Add Member */}
+        <Modal open={addMember} onClose={() => setAddMember(false)} title="Add Member">
+          {s.unassignedPlayers().length === 0 ? (
+            <p className="text-slate-500 text-center py-4">No available players</p>
+          ) : (
+            <form onSubmit={e => {
+              e.preventDefault();
+              const pid = e.target.player.value;
+              const pos = e.target.position.value;
+              if (pid) { a.addPlayer(pid, team.id, pos); setAddMember(false); }
+            }} className="space-y-4">
+              <Sel label="Player" name="player" opts={[{ v: '', l: 'Select' }, ...s.unassignedPlayers().map(p => ({ v: p.id, l: p.name }))]}/>
+              <Sel label="Position" name="position" opts={[{ v: '', l: 'Select' }, ...POSITIONS.map(p => ({ v: p, l: p }))]}/>
+              <div className="flex gap-3 pt-4">
+                <Btn type="button" v="outline" cls="flex-1" onClick={() => setAddMember(false)}>Cancel</Btn>
+                <Btn type="submit" cls="flex-1">Add</Btn>
+              </div>
+            </form>
+          )}
+        </Modal>
+
+        {/* Add Practice */}
+        <Modal open={addPrac} onClose={() => setAddPrac(false)} title="Schedule Practice">
+          <form onSubmit={e => {
+            e.preventDefault();
+            const f = new FormData(e.target);
+            a.addPractice({ teamId: team.id, date: f.get('date'), time: f.get('time'), courtId: +f.get('court') });
+            setAddPrac(false);
+          }} className="space-y-4">
+            <Inp label="Date" name="date" type="date" required/>
+            <div className="grid grid-cols-2 gap-4">
+              <Sel label="Time" name="time" opts={TIME_SLOTS.map(t => ({ v: t, l: t }))}/>
+              <Sel label="Court" name="court" opts={COURTS.map(c => ({ v: c, l: `Court ${c}` }))}/>
+            </div>
+            <div className="flex gap-3 pt-4">
+              <Btn type="button" v="outline" cls="flex-1" onClick={() => setAddPrac(false)}>Cancel</Btn>
+              <Btn type="submit" cls="flex-1">Schedule</Btn>
+            </div>
+          </form>
+        </Modal>
+
+        {/* Reschedule Game */}
+        <Modal open={reschedOpen} onClose={() => { setReschedOpen(false); setReschedGame(null); }} title="Reschedule Game">
+          {reschedGame && (
+            <form onSubmit={e => {
+              e.preventDefault();
+              const fd = new FormData(e.target);
+              a.rescheduleGame(reschedGame.id, fd.get('date'), fd.get('time'), +fd.get('court'));
+              setReschedOpen(false);
+              setReschedGame(null);
+            }} className="space-y-4">
+              <Inp label="Date" name="date" type="date" defaultValue={reschedGame.date} required/>
+              <div className="grid grid-cols-2 gap-4">
+                <Sel label="Time" name="time" opts={TIME_SLOTS.map(t => ({ v: t, l: t }))} defaultValue={reschedGame.time}/>
+                <Sel label="Court" name="court" opts={COURTS.map(c => ({ v: c, l: `Court ${c}` }))} defaultValue={reschedGame.courtId}/>
+              </div>
+              <div className="flex gap-3 pt-4">
+                <Btn type="button" v="outline" cls="flex-1" onClick={() => { setReschedOpen(false); setReschedGame(null); }}>Cancel</Btn>
+                <Btn type="submit" cls="flex-1">Save</Btn>
+              </div>
+            </form>
+          )}
+        </Modal>
+      </div>
+    );
+  }
+
+  // ===== CALENDAR (FIXED - no conditional hooks) =====
+  function CalendarMonthView({ year, selMonth, games, practices, onBack }) {
+    const days = useMemo(() => {
+      const first = new Date(year, selMonth, 1);
+      const last = new Date(year, selMonth + 1, 0);
+      const arr = [];
+      for (let i = 0; i < first.getDay(); i++) arr.push(null);
+
+      for (let d = 1; d <= last.getDate(); d++) {
+        const dt = new Date(year, selMonth, d);
+        const ds = dt.toISOString().split('T')[0];
+        const dow = dt.getDay();
+        arr.push({
+          day: d,
+          date: ds,
+          weekend: dow === 0 || dow === 6,
+          games: games.filter(g => g.date === ds && g.status !== GAME_STATUS.CANCELLED),
+          practices: practices.filter(p => p.date === ds && p.status !== 'cancelled'),
+        });
+      }
+      return arr;
+    }, [year, selMonth, games, practices]);
+
+    return (
+      <div className="p-4 pb-24">
+        <button onClick={onBack} className="flex items-center gap-1 text-violet-600 font-bold mb-4"><Icon.Left/> Back</button>
+        <h1 className="text-2xl font-black text-violet-600 mb-4">{MONTHS[selMonth]} {year}</h1>
+
+        <div className="flex gap-3 text-xs mb-4">
+          <div className="flex items-center gap-1"><span className="w-3 h-3 bg-violet-400 rounded"/><span className="font-bold">PRACTICE</span></div>
+          <div className="flex items-center gap-1"><span className="w-3 h-3 bg-slate-800 rounded"/><span className="font-bold">GAME</span></div>
+        </div>
+
+        <Card cls="p-2 mb-4">
+          <div className="grid grid-cols-7 gap-1 mb-2">
+            {['S','M','T','W','T','F','S'].map((d,i)=>(
+              <div key={i} className="text-center text-xs font-bold text-slate-400">{d}</div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 gap-1">
+            {days.map((d, i) => !d ? <div key={i}/> : (
+              <div key={d.date}
+                className={`aspect-square rounded-lg text-sm font-bold flex flex-col items-center justify-center relative
+                ${d.weekend ? 'bg-slate-100 text-slate-300' : (d.games.length || d.practices.length) ? 'bg-violet-50 border border-violet-200' : 'text-slate-500'}`}>
+                {d.day}
+                {(d.games.length > 0 || d.practices.length > 0) && (
+                  <div className="absolute bottom-1 flex gap-0.5">
+                    {d.games.length > 0 && <span className="w-1.5 h-1.5 bg-slate-800 rounded-full"/>}
+                    {d.practices.length > 0 && <span className="w-1.5 h-1.5 bg-violet-400 rounded-full"/>}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        {(games.length === 0 && practices.length === 0) && (
+          <Card cls="p-4">
+            <p className="text-slate-500 text-center text-sm">
+              No events scheduled yet — calendar will populate once games/practices are added.
+            </p>
+          </Card>
+        )}
+      </div>
+    );
+  }
+
+  function Calendar() {
+    const { state } = useApp();
+    const [selMonth, setSelMonth] = useState(null);
+    const year = state.db.settings.seasonYear;
+
+    if (selMonth !== null) {
+      return (
+        <CalendarMonthView
+          year={year}
+          selMonth={selMonth}
+          games={state.db.games}
+          practices={state.db.practices}
+          onBack={() => setSelMonth(null)}
+        />
+      );
+    }
+
+    return (
+      <div className="p-4 pb-24">
+        <h1 className="text-3xl font-black mb-6">{year} CALENDAR</h1>
+        <div className="space-y-3">
+          {ACTIVE_MONTHS.map(m => {
+            const mi = MONTHS.indexOf(m);
+            const gc = state.db.games.filter(g => g.date && new Date(g.date).getMonth() === mi && g.status !== GAME_STATUS.CANCELLED).length;
+            const pc = state.db.practices.filter(p => p.date && new Date(p.date).getMonth() === mi && p.status !== 'cancelled').length;
+            const curr = new Date().getMonth() === mi;
+
+            return (
+              <button key={m} onClick={() => setSelMonth(mi)}
+                className={`w-full py-4 px-6 border-2 border-slate-800 rounded-2xl font-black text-lg flex justify-between items-center hover:shadow-md ${curr ? 'bg-violet-100 border-violet-400' : 'bg-white'}`}>
+                <span>{m}</span>
+                <div className="flex gap-2">
+                  {gc > 0 && <Badge sz="sm">{gc} games</Badge>}
+                  {pc > 0 && <Badge v="primary" sz="sm">{pc} practices</Badge>}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // ===== TOURNAMENT =====
+  function Tournament() {
+    const { state, a, s, ROLES } = useApp();
+    const u = state.user;
+    const t = state.db.tournament;
+    const isMgr = u?.role === ROLES.LEAGUE_MANAGER;
+    const ranked = s.ranked();
+    const [setupOpen, setSetupOpen] = useState(false);
+    const [pickMatch, setPickMatch] = useState(null);
+
+    if (!t.year || t.status === 'not_started') return (
+      <div className="p-4 pb-24 text-center py-12">
+        <div className="w-20 h-20 bg-violet-100 rounded-full flex items-center justify-center mx-auto mb-4"><Icon.Trophy c="w-10 h-10 text-violet-600"/></div>
+        <h1 className="text-3xl font-black text-violet-600 mb-2">{state.db.settings.seasonYear}</h1>
+        <h2 className="text-2xl font-black mb-4">ANNUAL TOURNAMENT</h2>
+        {ranked.length < 4 ? <p className="text-slate-500">Need at least 4 teams</p> : isMgr ? (
+          <>
+            <p className="text-slate-500 mb-4">Not started</p>
+            <Btn sz="lg" onClick={() => setSetupOpen(true)}><Icon.Plus/> Setup</Btn>
+          </>
+        ) : <p className="text-slate-500">Waiting for league manager</p>}
+
+        <Modal open={setupOpen} onClose={() => setSetupOpen(false)} title="Setup Tournament">
+          <div className="space-y-4">
+            <p className="text-sm text-slate-500">Top 8 teams by standings:</p>
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {ranked.slice(0, 8).map((tm, i) => (
+                <div key={tm.id} className="flex items-center justify-between p-3 bg-slate-50 rounded-lg">
+                  <div className="flex items-center gap-3">
+                    <span className="w-8 h-8 bg-violet-600 text-white rounded-full flex items-center justify-center font-bold">{i + 1}</span>
+                    <span className="font-bold">{tm.name}</span>
+                  </div>
+                  <span className="text-sm text-slate-500">{tm.wins}W-{tm.losses}L</span>
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-3 pt-4">
+              <Btn v="outline" cls="flex-1" onClick={() => setSetupOpen(false)}>Cancel</Btn>
+              <Btn cls="flex-1" onClick={() => { a.setupTournament(state.db.settings.seasonYear, ranked.slice(0, 8)); setSetupOpen(false); }}>Start</Btn>
+            </div>
+          </div>
+        </Modal>
+      </div>
+    );
+
+    const r1 = t.brackets.filter(b => b.round === 1);
+    const r2 = t.brackets.filter(b => b.round === 2);
+    const fin = t.brackets.filter(b => b.round === 3);
+
+    const Match = ({ m }) => {
+      const t1 = m.team1Id ? s.team(m.team1Id) : null;
+      const t2 = m.team2Id ? s.team(m.team2Id) : null;
+      const canPick = isMgr && t1 && t2 && !m.winnerId;
+
+      return (
+        <Card cls={`p-3 mb-3 ${m.winnerId ? 'border-emerald-400 bg-emerald-50' : ''}`} hover={canPick} onClick={() => canPick && setPickMatch(m)}>
+          <div className={`flex justify-between items-center p-2 rounded ${m.winnerId === m.team1Id ? 'bg-emerald-100' : 'bg-slate-50'}`}>
+            <span className={`font-black ${t1 ? 'text-violet-600' : 'text-slate-400'}`}>{t1?.name || 'TBD'}</span>
+            {m.winnerId === m.team1Id && <Icon.Check c="text-emerald-600"/>}
+          </div>
+          <div className="text-center text-xs text-slate-400 font-bold my-1">VS</div>
+          <div className={`flex justify-between items-center p-2 rounded ${m.winnerId === m.team2Id ? 'bg-emerald-100' : 'bg-slate-50'}`}>
+            <span className={`font-black ${t2 ? 'text-violet-600' : 'text-slate-400'}`}>{t2?.name || 'TBD'}</span>
+            {m.winnerId === m.team2Id && <Icon.Check c="text-emerald-600"/>}
+          </div>
+          {canPick && <p className="text-xs text-violet-600 text-center mt-2">Tap to set winner</p>}
+        </Card>
+      );
+    };
+
+    return (
+      <div className="p-4 pb-24">
+        <div className="text-center mb-6">
+          <h1 className="text-4xl font-black text-violet-600">{t.year}</h1>
+          <h2 className="text-2xl font-black">ANNUAL TOURNAMENT</h2>
+          {t.status === 'completed' && <Badge v="success" sz="lg" cls="mt-2">COMPLETED</Badge>}
+        </div>
+
+        <section className="mb-6">
+          <h3 className="font-black text-center mb-3">QUARTERFINALS</h3>
+          <div className="grid grid-cols-2 gap-4">{r1.map(m => <Match key={m.id} m={m}/>)}</div>
+        </section>
+
+        <section className="mb-6">
+          <h3 className="font-black text-center mb-3">SEMIFINALS</h3>
+          <div className="grid grid-cols-2 gap-4 max-w-md mx-auto">{r2.map(m => <Match key={m.id} m={m}/>)}</div>
+        </section>
+
+        <section>
+          <h3 className="font-black text-center mb-3">FINALS</h3>
+          <div className="max-w-xs mx-auto">
+            {fin.map(m => {
+              const w = m.winnerId ? s.team(m.winnerId) : null;
+              if (w) return (
+                <Card key={m.id} cls="p-6 border-amber-400 bg-gradient-to-b from-amber-50 to-amber-100 text-center">
+                  <Icon.Trophy c="w-12 h-12 text-amber-500 mx-auto mb-2"/>
+                  <p className="text-sm text-slate-500 font-bold">CHAMPION</p>
+                  <p className="text-2xl font-black text-amber-600">{w.name}</p>
+                </Card>
+              );
+              return <Match key={m.id} m={m}/>;
+            })}
+          </div>
+        </section>
+
+        {pickMatch && (
+          <Modal open={true} onClose={() => setPickMatch(null)} title="Set Winner">
+            <p className="text-sm text-slate-500 text-center mb-4">Who won?</p>
+            <div className="space-y-3">
+              <Btn v="outline" cls="w-full justify-start" sz="lg" onClick={() => { a.setWinner(pickMatch.id, pickMatch.team1Id); setPickMatch(null); }}>
+                <Icon.Trophy c="text-amber-500"/>{s.team(pickMatch.team1Id)?.name}
+              </Btn>
+              <Btn v="outline" cls="w-full justify-start" sz="lg" onClick={() => { a.setWinner(pickMatch.id, pickMatch.team2Id); setPickMatch(null); }}>
+                <Icon.Trophy c="text-amber-500"/>{s.team(pickMatch.team2Id)?.name}
+              </Btn>
+            </div>
+            <Btn v="ghost" cls="w-full mt-4" onClick={() => setPickMatch(null)}>Cancel</Btn>
+          </Modal>
+        )}
+      </div>
+    );
+  }
+
+  // ===== DRAFT (LM controls order) =====
+  function Draft() {
+    const { state, a, s, ROLES, DRAFT_STATUS } = useApp();
+    const u = state.user;
+    const d = state.db.draft;
+    const isMgr = u?.role === ROLES.LEAGUE_MANAGER;
+
+    const teams = state.db.teams;
+    const poolPlayers = s.unassignedPlayers();
+
+    const [startOpen, setStartOpen] = useState(false);
+    const [draftOrder, setDraftOrder] = useState([]);
+    const [posFilter, setPosFilter] = useState('');
+    const [pickPos, setPickPos] = useState('AUTO');
+
+
+    useEffect(() => {
+      if (startOpen) setDraftOrder(teams.map(t => t.id));
+    }, [startOpen, teams.length]);
+
+    const move = (idx, dir) => {
+      setDraftOrder(prev => {
+        const next = [...prev];
+        const j = idx + dir;
+        if (j < 0 || j >= next.length) return next;
+        [next[idx], next[j]] = [next[j], next[idx]];
+        return next;
+      });
+    };
+
+    if (d.status === DRAFT_STATUS.NOT_STARTED) {
+      return (
+        <div className="p-4 pb-24 text-center py-12">
+          <div className="w-20 h-20 bg-violet-100 rounded-full flex items-center justify-center mx-auto mb-4"><Icon.Draft c="w-10 h-10 text-violet-600"/></div>
+          <h1 className="text-3xl font-black text-violet-600 mb-2">PLAYER DRAFT</h1>
+          <h2 className="text-xl font-bold text-slate-700 mb-4">{state.db.settings.seasonYear} Season</h2>
+
+          {teams.length < 2 ? (
+            <p className="text-slate-500">Need at least 2 teams</p>
+          ) : poolPlayers.length === 0 ? (
+            <p className="text-slate-500">No players in draft pool</p>
+          ) : isMgr ? (
+            <>
+              <p className="text-slate-500 mb-2">{poolPlayers.length} players • {teams.length} teams</p>
+              <Btn sz="lg" onClick={() => setStartOpen(true)}><Icon.Plus/> Start Draft</Btn>
+            </>
+          ) : (
+            <p className="text-slate-500">Waiting for league manager</p>
+          )}
+
+          {poolPlayers.length > 0 && (
+            <section className="mt-8 text-left">
+              <h3 className="font-black mb-3">DRAFT POOL</h3>
+              <div className="space-y-2 max-h-52 overflow-y-auto">
+                {poolPlayers.map(p => (
+                  <Card key={p.id} cls="p-3">
+                    <div className="flex justify-between items-center">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 bg-slate-200 rounded-full flex items-center justify-center"><Icon.User c="w-5 h-5 text-slate-500"/></div>
+                        <div>
+                          <p className="font-bold">{p.name}</p>
+                          <p className="text-xs text-slate-500">{p.email}</p>
+                        </div>
+                      </div>
+                      <Badge sz="sm">{p.position || 'Any'}</Badge>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <Modal open={startOpen} onClose={() => setStartOpen(false)} title="Start Draft">
+            <p className="text-sm text-slate-500 mb-4">Draft order (league manager controls):</p>
+
+            <div className="space-y-2 mb-4">
+              {draftOrder.map((tid, i) => {
+                const t = teams.find(x => x.id === tid);
+                return (
+                  <div key={tid} className="flex items-center justify-between p-3 bg-slate-50 rounded-lg">
+                    <div className="flex items-center gap-3">
+                      <span className="w-8 h-8 bg-violet-600 text-white rounded-full flex items-center justify-center font-bold text-sm">{i + 1}</span>
+                      <span className="font-bold">{t?.name}</span>
+                    </div>
+                    <div className="flex gap-2">
+                      <button type="button" onClick={() => move(i, -1)} className="p-2 rounded-lg hover:bg-slate-200"><Icon.Up/></button>
+                      <button type="button" onClick={() => move(i, 1)} className="p-2 rounded-lg hover:bg-slate-200"><Icon.Down/></button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <p className="text-sm text-slate-500 mb-4">{poolPlayers.length} players available</p>
+
+            <div className="flex gap-3">
+              <Btn v="outline" cls="flex-1" onClick={() => setStartOpen(false)}>Cancel</Btn>
+              <Btn cls="flex-1" onClick={() => { a.startDraft(draftOrder, poolPlayers.map(p => p.id)); setStartOpen(false); }}>Start</Btn>
+            </div>
+          </Modal>
+        </div>
+      );
+    }
+
+    if (d.status === DRAFT_STATUS.COMPLETED) {
+      return (
+        <div className="p-4 pb-24">
+          <div className="text-center mb-6">
+            <h1 className="text-3xl font-black text-violet-600 mb-2">DRAFT COMPLETE</h1>
+            <Badge v="success" sz="lg">All picks made!</Badge>
+          </div>
+
+          <div className="space-y-4">
+            {teams.map(t => {
+              const picks = d.picks.filter(p => p.teamId === t.id);
+              return (
+                <Card key={t.id} cls="p-4">
+                  <h3 className="font-black text-lg text-violet-600 mb-3">{t.name}</h3>
+                  {picks.length === 0 ? <p className="text-sm text-slate-500">No players</p> : (
+                    <div className="space-y-2">
+                      {picks.map(p => (
+                        <div key={p.id} className="flex justify-between p-2 bg-slate-50 rounded">
+                          <span>{s.user(p.playerId)?.name}</span>
+                          <span className="text-xs text-slate-500">Pick #{p.pickNumber}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    // IN PROGRESS
+    const currTeam = s.currentDraftTeam();
+    const currCoach = currTeam ? s.teamCoach(currTeam.id) : null;
+    const isMyPick = isMgr || (currTeam?.coachId === u?.id);
+
+
+    const avail = d.availablePlayers.map(id => s.user(id)).filter(Boolean);
+    const filtered = posFilter ? avail.filter(p => p.position === posFilter) : avail;
+
+    return (
+      <div className="p-4 pb-24">
+        <h1 className="text-3xl font-black text-violet-600 mb-4">LIVE DRAFT</h1>
+
+        <Card cls="p-4 mb-4 border-amber-400 bg-amber-50">
+          <div className="flex justify-between items-center">
+            <div>
+              <p className="text-sm text-amber-600 font-bold">ON THE CLOCK</p>
+              <p className="font-black text-2xl text-amber-700">{currTeam?.name}</p>
+              <p className="text-sm text-amber-600">Pick #{d.currentPickIndex + 1}</p>
+              {currCoach && <p className="text-xs text-slate-600 mt-1"><span className="font-black">Coach:</span> {currCoach.name}</p>}
+            </div>
+            <Badge v={isMyPick ? 'warning' : 'default'} sz="sm">{isMyPick ? 'YOU CAN PICK' : 'WAITING'}</Badge>
+          </div>
+        </Card>
+
+        <div className="flex gap-2 mb-3">
+          <Sel label="Filter" cls="flex-1" value={posFilter} onChange={e => setPosFilter(e.target.value)}
+               opts={[{ v: '', l: 'All Positions' }, ...POSITIONS.map(p => ({ v: p, l: p }))]}/>
+               <Sel
+  label="Pick as"
+  cls="flex-1"
+  value={pickPos}
+  onChange={e => setPickPos(e.target.value)}
+  opts={[
+    { v: 'AUTO', l: 'Use player position' },
+    ...POSITIONS.map(p => ({ v: p, l: p }))
+  ]}
+/>
+      </div>
+
+        <section className="mb-6">
+          <h2 className="font-black mb-3">AVAILABLE PLAYERS ({filtered.length})</h2>
+
+          {filtered.length === 0 ? (
+            <Empty icon={Icon.User} title="No players left"/>
+          ) : (
+            <div className="space-y-2 max-h-[52vh] overflow-y-auto">
+              {filtered.map(p => (
+                <Card key={p.id} cls="p-3">
+                  <div className="flex justify-between items-center">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 bg-slate-200 rounded-full flex items-center justify-center"><Icon.User c="w-5 h-5 text-slate-500"/></div>
+                      <div>
+                        <p className="font-bold">{p.name}</p>
+                        <p className="text-xs text-slate-500">{p.position || 'Any'}</p>
+                      </div>
+                    </div>
+
+                    <Btn
+  sz="sm"
+  dis={!isMyPick}
+  onClick={() => a.draftPick(currTeam.id, p.id, pickPos === 'AUTO' ? null : pickPos)}
+>
+  Draft
+</Btn>
+
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {isMgr && (
+          <Btn v="danger" cls="w-full" dis={d.availablePlayers.length > 0} onClick={() => a.endDraft()}>
+            End Draft
+          </Btn>
+        )}
+      </div>
+    );
+  }
+
+  // ===== STATS =====
+  function Stats() {
+    const { state, s } = useApp();
+    const [tab, setTab] = useState('players');
+
+    const players = state.db.users.filter(u => u.role === ROLES.PLAYER && u.teamId)
+      .slice().sort((a,b) => (b.stats.points||0) - (a.stats.points||0));
+
+    const teams = s.ranked();
+
+    const games = state.db.games.filter(g => g.status === GAME_STATUS.COMPLETED)
+      .slice().sort((a,b)=> (b.date||'').localeCompare(a.date||''));
+
+    return (
+      <div className="p-4 pb-24">
+        <h1 className="text-3xl font-black text-violet-600 mb-4">STATS</h1>
+
+        <div className="flex gap-2 p-1 bg-slate-100 rounded-xl mb-4">
+          {[
+            { id:'players', l:'Players' },
+            { id:'teams', l:'Teams' },
+            { id:'games', l:'Games' },
+          ].map(t => (
+            <button key={t.id} onClick={() => setTab(t.id)}
+              className={`flex-1 py-2 rounded-lg font-bold text-sm ${tab===t.id ? 'bg-white shadow' : 'text-slate-500'}`}>
+              {t.l}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'players' && (
+          players.length === 0 ? <Empty icon={Icon.User} title="No player stats yet"/> : (
+            <div className="space-y-2">
+              {players.map((p, i) => {
+                const tm = s.team(p.teamId);
+                return (
+                  <Card key={p.id} cls="p-3">
+                    <div className="flex justify-between items-center">
+                      <div className="flex items-center gap-3">
+                        <Badge v="primary" sz="sm">#{i+1}</Badge>
+                        <div>
+                          <p className="font-black text-violet-700">{p.name}</p>
+                          <p className="text-xs text-slate-500 font-bold">{tm?.name} • {p.position}</p>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-black text-xl text-violet-600">{p.stats.points}</p>
+                        <p className="text-xs text-slate-400">{p.stats.gamesPlayed} GP</p>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )
+        )}
+
+        {tab === 'teams' && (
+          teams.length === 0 ? <Empty icon={Icon.Team} title="No teams yet"/> : (
+            <div className="space-y-2">
+              {teams.map((t, i) => (
+                <Card key={t.id} cls="p-3">
+                  <div className="flex justify-between items-center">
+                    <div className="flex items-center gap-3">
+                      <Badge v="primary" sz="sm">#{i+1}</Badge>
+                      <p className="font-black text-violet-700">{t.name}</p>
+                    </div>
+                    <div className="flex gap-4">
+                      <div className="text-center">
+                        <p className="text-xs text-slate-400 font-bold">W</p>
+                        <p className="font-black text-emerald-600">{t.wins}</p>
+                      </div>
+                      <div className="text-center">
+                        <p className="text-xs text-slate-400 font-bold">L</p>
+                        <p className="font-black text-rose-500">{t.losses}</p>
+                      </div>
+                      <div className="text-center">
+                        <p className="text-xs text-slate-400 font-bold">DIFF</p>
+                        <p className="font-black text-slate-700">{(t.pointsFor - t.pointsAgainst)}</p>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )
+        )}
+
+        {tab === 'games' && (
+          games.length === 0 ? <Empty icon={Icon.Ball} title="No finished games yet"/> : (
+            <div className="space-y-2">
+              {games.map(g => {
+                const t1 = s.team(g.team1Id);
+                const t2 = s.team(g.team2Id);
+                const w1 = g.team1Score > g.team2Score;
+                return (
+                  <Card key={g.id} cls="p-3">
+                    <div className="flex justify-between">
+                      <div>
+                        <p className={`font-black ${w1 ? 'text-emerald-600' : 'text-slate-600'}`}>{t1?.name} {w1 && '✓'}</p>
+                        <p className={`font-black ${!w1 ? 'text-emerald-600' : 'text-slate-600'}`}>{t2?.name} {!w1 && '✓'}</p>
+                        <p className="text-xs text-slate-400 mt-1">{g.date}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className={`font-black text-xl ${w1 ? 'text-emerald-600' : 'text-slate-400'}`}>{g.team1Score}</p>
+                        <p className={`font-black text-xl ${!w1 ? 'text-emerald-600' : 'text-slate-400'}`}>{g.team2Score}</p>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )
+        )}
+      </div>
+    );
+  }
+
+  // ===== ME (My Schedule like your mock) =====
+  function Me() {
+    const { state, a, s, ROLES } = useApp();
+    const u = state.user;
+
+    const [myTeamOpen, setMyTeamOpen] = useState(false);
+    const myTeam = u?.teamId ? s.team(u.teamId) : null;
+
+    // Player schedule (ONLY their team events)
+    const myUpcomingGames = useMemo(() => {
+      if (!u?.teamId) return [];
+      return s.teamGames(u.teamId)
+        .filter(g => g.status === GAME_STATUS.SCHEDULED && (!g.date || g.date >= todayISO()))
+        .sort((a,b)=> (a.date||'').localeCompare(b.date||''));
+    }, [u?.teamId, state.db.games]);
+
+    const myUpcomingPractices = useMemo(() => {
+      if (!u?.teamId) return [];
+      return s.teamPractices(u.teamId)
+        .filter(p => p.status !== 'cancelled' && (!p.date || p.date >= todayISO()))
+        .sort((a,b)=> (a.date||'').localeCompare(b.date||''));
+    }, [u?.teamId, state.db.practices]);
+
+    // Ref / scorer assignments
+    const myAssignments = (u?.role === ROLES.REFEREE || u?.role === ROLES.SCORER) ? s.myAssignedGames(u.id) : [];
+
+    if (myTeamOpen && myTeam) {
+      return <TeamDetail team={myTeam} onBack={() => setMyTeamOpen(false)} />;
+    }
+
+    const teamRank = myTeam ? (s.ranked().findIndex(t => t.id === myTeam.id) + 1) : null;
+
+    return (
+      <div className="p-4 pb-24">
+        <div className="flex justify-between items-start mb-4">
+          <div>
+            <h1 className="text-3xl font-black text-violet-600">{u?.role === ROLES.PLAYER ? 'MY SCHEDULE' : 'ME'}</h1>
+            {myTeam && u?.role === ROLES.PLAYER && (
+              <div className="mt-2">
+                <Badge v="primary" sz="lg">{myTeam.name} #{teamRank}</Badge>
+              </div>
+            )}
+          </div>
+          <Btn v="ghost" sz="sm" onClick={() => a.logout()}><Icon.Out/> Logout</Btn>
+        </div>
+
+        <Card cls="p-4 mb-4">
+          <div className="flex justify-between items-center">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 bg-slate-200 rounded-full flex items-center justify-center">
+                <Icon.User c="w-6 h-6 text-slate-500"/>
+              </div>
+              <div>
+                <p className="font-black text-lg">{u?.name}</p>
+                <p className="text-xs text-slate-500 font-bold">{u?.role.replace('_', ' ').toUpperCase()}{u?.position ? ` • ${u.position}` : ''}</p>
+              </div>
+            </div>
+            <div className="text-right">
+              {u?.role === ROLES.PLAYER && (
+                <>
+                  <p className="text-xs text-slate-400 font-bold">VIEW MY STATS</p>
+                  <p className="text-sm font-black text-violet-600">{u.stats.points} pts</p>
+                </>
+              )}
+            </div>
+          </div>
+        </Card>
+
+        <div className="space-y-2 mb-6">
+          <Toggle label="Game notifications" value={!!u?.notifGames} onChange={(v) => a.toggleNotif(u.id, 'notifGames', v)} />
+          <Toggle label="Practice notifications" value={!!u?.notifPractice} onChange={(v) => a.toggleNotif(u.id, 'notifPractice', v)} />
+        </div>
+
+        {u?.role === ROLES.PLAYER && (
+          <>
+            {!u.teamId ? (
+              <Empty
+                icon={Icon.Team}
+                title="You’re not on a team yet"
+                desc="Once you’re drafted, your team games + practices will show here."
+              />
+            ) : (
+              <>
+                <Btn v="outline" cls="w-full mb-4" onClick={() => setMyTeamOpen(true)}>View My Team</Btn>
+
+                <section className="mb-6">
+                  <h2 className="font-black text-xl mb-3">UPCOMING GAMES</h2>
+                  {myUpcomingGames.length === 0 ? (
+                    <p className="text-slate-500 text-sm">No upcoming games</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {myUpcomingGames.map(g => {
+                        const opp = g.team1Id === u.teamId ? s.team(g.team2Id) : s.team(g.team1Id);
+                        const coming = s.confirmed('game', g.id);
+                        return (
+                          <Card key={g.id} cls="p-3">
+                            <div className="flex justify-between items-center">
+                              <div>
+                                <p className="font-black text-violet-700">{myTeam.name} VS. {opp?.name}</p>
+                                <p className="text-xs text-slate-500 font-bold">{g.date}, {g.time}</p>
+                                <p className="text-xs text-slate-400 font-bold">COURT #{g.courtId}</p>
+                              </div>
+                              <RSVPControl eventType="game" eventId={g.id} userId={u.id} comingCount={coming}/>
+                            </div>
+                          </Card>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                <section>
+                  <h2 className="font-black text-xl mb-3">UPCOMING PRACTICES</h2>
+                  {myUpcomingPractices.length === 0 ? (
+                    <p className="text-slate-500 text-sm">No upcoming practices</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {myUpcomingPractices.map(p => {
+                        const coming = s.confirmed('practice', p.id);
+                        return (
+                          <Card key={p.id} cls="p-3">
+                            <div className="flex justify-between items-center">
+                              <div>
+                                <p className="font-black text-violet-700">TEAM PRACTICE</p>
+                                <p className="text-xs text-slate-500 font-bold">{p.date}, {p.time}</p>
+                                <p className="text-xs text-slate-400 font-bold">COURT #{p.courtId}</p>
+                              </div>
+                              <RSVPControl eventType="practice" eventId={p.id} userId={u.id} comingCount={coming}/>
+                            </div>
+                          </Card>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </>
+            )}
+          </>
+        )}
+
+        {(u?.role === ROLES.REFEREE || u?.role === ROLES.SCORER) && (
+          <section className="mt-4">
+            <h2 className="font-black text-xl mb-3">MY ASSIGNMENTS</h2>
+            {myAssignments.length === 0 ? (
+              <p className="text-slate-500 text-sm">No assigned games yet</p>
+            ) : (
+              <div className="space-y-2">
+                {myAssignments.map(g => {
+                  const t1 = s.team(g.team1Id);
+                  const t2 = s.team(g.team2Id);
+                  return (
+                    <Card key={g.id} cls="p-3">
+                      <div className="flex justify-between items-center">
+                        <div>
+                          <p className="font-black text-violet-700">{t1?.name} VS. {t2?.name}</p>
+                          <p className="text-xs text-slate-500 font-bold">{g.date}, {g.time} • Court {g.courtId}</p>
+                          <p className="text-[11px] text-slate-400 font-bold">
+                            {g.refereeId === u.id ? 'YOU = REF' : ''}{g.refereeId === u.id && g.scorerId === u.id ? ' • ' : ''}{g.scorerId === u.id ? 'YOU = SCORER' : ''}
+                          </p>
+                        </div>
+                        <Badge v="warning" sz="sm">SCHEDULED</Badge>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {u?.role === ROLES.LEAGUE_MANAGER && (
+          <section className="mt-6">
+            <h2 className="font-black text-xl mb-3">LEAGUE MANAGER</h2>
+            <Card cls="p-4">
+              <p className="text-sm text-slate-600">
+                You can assign coaches inside each team page, set draft order in the Draft tab, and assign refs/scorers in Games.
+              </p>
+              <Btn v="danger" cls="w-full mt-4" onClick={() => a.reset()}>Reset Database</Btn>
+            </Card>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  // ===== APP ROOT =====
+  function App() {
+    const { state } = useApp();
+    const [tab, setTab] = useState('games');
+
+    if (!state.auth) return <Auth/>;
+
+    return (
+      <div className="max-w-lg mx-auto min-h-screen bg-slate-50">
+        {tab === 'games' && <Games/>}
+        {tab === 'teams' && <Teams/>}
+        {tab === 'calendar' && <Calendar/>}
+        {tab === 'tourney' && <Tournament/>}
+        {tab === 'draft' && <Draft/>}
+        {tab === 'stats' && <Stats/>}
+        {tab === 'me' && <Me/>}
+        <Nav tab={tab} setTab={setTab}/>
+      </div>
+    );
+  }
+
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    <AppProvider>
+      <App/>
+    </AppProvider>
+  );
+</script>
+</body>
+</html>
+
